@@ -1,0 +1,17 @@
+{
+  "app_name": "Batch Store",
+  "package_name": "cz-batch-store",
+  "version": "2.2.0",
+  "architecture": "arm64",
+  "description": "Keyboard-first bulk Store installer, upgrader, and remover for M5Stack Cardputer Zero",
+  "desktop_entry": "/usr/share/APPLaunch/applications/cz-batch-store.desktop",
+  "icon": "packaging/cz-batch-store.png",
+  "store": {
+    "summary": "Batch-install, upgrade, and remove Cardputer Zero Store apps with 512 MB MicroSD protection and crash-safe recovery",
+    "categories": [
+      "System Tools",
+      "Utilities"
+    ],
+    "screenshots": []
+  }
+}

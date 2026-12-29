@@ -1,0 +1,246 @@
+"""Command-line interface and smart UI router (TUI / Framebuffer) for cz-batch-store."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence
+
+from . import __version__
+from .config import DEFAULT_EXPORT_PATH, MIN_FREE_BYTES_AFTER_INSTALL
+from .disk import estimate_batch_disk_check, format_bytes, get_disk_usage
+from .dpkg_state import annotate_package_states
+from .fbui import find_framebuffer_device, find_keyboard_device, launch_fbui
+from .models import BatchAction, PackageState, SourceMode, StorePackage
+from .profiles import export_installed_store_apps, plan_import_selections
+from .journal import reconcile_pending_journal
+from .registry import load_cached_registry, resolve_share_codes, sync_registry
+from .repo import load_demo_packages, load_store_packages, sync_store_repo
+from .runner import execute_batch
+from .tui import launch_tui
+
+
+def _load_catalog(demo: bool, source_mode: SourceMode, allow_unapproved: bool = False) -> List[StorePackage]:
+    if demo:
+        pkgs = load_demo_packages()
+        fake_installed = {
+            "cz-gpio-monitor": ("2.0.0", 250),
+            "cz-retro-term": ("1.2.0", 1540),
+            "cz-note-pad": ("0.8.1", 310),
+        }
+        return annotate_package_states(pkgs, installed_map=fake_installed)
+    if source_mode == SourceMode.APT:
+        return annotate_package_states(load_store_packages())
+    return annotate_package_states(load_cached_registry(source_mode, allow_unapproved=allow_unapproved))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="cz-batch-store",
+        description="Cardputer Zero Bulk Store Installer (TUI + Native 320x170 Framebuffer + CLI).",
+    )
+    parser.add_argument("--version", action="version", version=f"cz-batch-store {__version__}")
+    parser.add_argument("--ui", choices=("auto", "tui", "fb"), default="auto", help="Interactive UI backend")
+    parser.add_argument(
+        "--source",
+        choices=("apt", "registry-global", "registry-cn"),
+        default="apt",
+        help="Catalog source mirror (default: apt)",
+    )
+    parser.add_argument("--demo", action="store_true", help="Run with built-in offline demo catalog")
+    parser.add_argument("--dry-run", action="store_true", help="Simulate APT transactions without modifying system")
+    parser.add_argument("--no-clean", action="store_true", help="Skip automatic `apt-get clean` after installs")
+    parser.add_argument("--sync", action="store_true", help="Register & sync active Cardputer Zero Store source")
+    parser.add_argument("--list", action="store_true", help="List isolated Cardputer Zero Store apps and status")
+    parser.add_argument("--install", nargs="+", metavar="PKG", help="Batch-install specified Store package(s)")
+    parser.add_argument("--remove", nargs="+", metavar="PKG", help="Batch-remove specified Store package(s)")
+    parser.add_argument("--upgrade-all", action="store_true", help="Batch-upgrade all upgradable Store packages")
+    parser.add_argument("--share-codes", nargs="+", metavar="CODE", help="Resolve CardputerZero Hub share codes and batch-install/upgrade")
+    parser.add_argument("--allow-unapproved", action="store_true", help="Include unapproved/staging registry entries")
+    parser.add_argument(
+        "--export",
+        nargs="?",
+        const=str(DEFAULT_EXPORT_PATH),
+        metavar="PATH",
+        help="Export installed Store app names to a profile file for post-flash restore",
+    )
+    parser.add_argument(
+        "--import",
+        dest="import_path",
+        metavar="PATH",
+        help="Batch-install/upgrade Store apps listed in an exported profile file",
+    )
+    parser.add_argument("--force-low-disk", action="store_true", help="Proceed even if projected free space < 512 MB")
+    return parser
+
+
+def _launch_interactive(args: argparse.Namespace, source_mode: SourceMode) -> int:
+    auto_clean = not args.no_clean
+    if args.ui == "fb":
+        try:
+            return launch_fbui(demo_mode=args.demo, dry_run=args.dry_run, source_mode=source_mode, auto_clean=auto_clean)
+        except (RuntimeError, OSError) as exc:
+            if sys.stdin.isatty() and sys.stdout.isatty():
+                print(f"[cz-batch-store] Framebuffer unavailable ({exc}); falling back to TUI.", file=sys.stderr)
+                return launch_tui(demo_mode=args.demo, dry_run=args.dry_run, source_mode=source_mode, auto_clean=auto_clean)
+            raise
+    if args.ui == "tui":
+        return launch_tui(demo_mode=args.demo, dry_run=args.dry_run, source_mode=source_mode, auto_clean=auto_clean)
+
+    # Auto mode: use native framebuffer when launched without TTY (e.g., APPLaunch / cardputerzero-launcher)
+    if (not sys.stdin.isatty() or not sys.stdout.isatty()) and find_framebuffer_device() and find_keyboard_device():
+        return launch_fbui(demo_mode=args.demo, dry_run=args.dry_run, source_mode=source_mode, auto_clean=auto_clean)
+    return launch_tui(demo_mode=args.demo, dry_run=args.dry_run, source_mode=source_mode, auto_clean=auto_clean)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    source_mode = SourceMode(args.source)
+
+    headless = any([
+        args.sync,
+        args.list,
+        args.install,
+        args.remove,
+        args.upgrade_all,
+        args.export is not None,
+        args.import_path is not None,
+        args.share_codes is not None,
+    ])
+
+    if not headless:
+        return _launch_interactive(args, source_mode)
+
+    if not args.demo:
+        rec = reconcile_pending_journal()
+        if rec.had_pending and rec.summary_message:
+            print(f"[Recovery] {rec.summary_message}")
+
+    if args.sync:
+        if source_mode == SourceMode.APT:
+            ok, msg = sync_store_repo(log=print)
+        else:
+            ok, msg = sync_registry(source_mode, allow_unapproved=args.allow_unapproved, log=print)
+        print(msg)
+        if not ok and not any([args.list, args.install, args.remove, args.upgrade_all, args.export, args.import_path]):
+            return 1
+
+    catalog = _load_catalog(demo=args.demo, source_mode=source_mode, allow_unapproved=args.allow_unapproved)
+    by_name = {p.name: p for p in catalog}
+
+    if args.export is not None:
+        count, out_path = export_installed_store_apps(catalog, Path(args.export))
+        print(f"Exported {count} installed Store app(s) to {out_path}")
+        if not any([args.list, args.install, args.remove, args.upgrade_all, args.import_path]):
+            return 0
+
+    if args.list:
+        _, free = get_disk_usage()
+        print(f"Cardputer Zero Store [{source_mode.value}] ({len(catalog)} apps) | Rootfs free: {format_bytes(free)}")
+        for pkg in catalog:
+            sz = format_bytes(pkg.estimated_install_bytes)
+            print(f"  {pkg.state.value.upper():10s} {pkg.name:24s} {pkg.display_version:16s} {sz:>6s}  [{pkg.effective_category}] {pkg.summary}")
+        if not any([args.install, args.remove, args.upgrade_all, args.import_path]):
+            return 0
+
+    selections: Dict[str, BatchAction] = {}
+
+    if args.import_path is not None:
+        imp = Path(args.import_path)
+        if not imp.is_file():
+            print(f"ERROR: Profile file not found: {imp}", file=sys.stderr)
+            return 1
+        imp_sels, up_to_date, missing = plan_import_selections(imp, by_name)
+        selections.update(imp_sels)
+        print(f"Profile '{imp}': {len(imp_sels)} queued, {len(up_to_date)} already up-to-date, {len(missing)} not in Store.")
+        if missing:
+            print(f"  Skipped unknown packages: {', '.join(missing)}", file=sys.stderr)
+
+    if args.upgrade_all:
+        for pkg in catalog:
+            if pkg.state == PackageState.UPGRADABLE:
+                selections[pkg.name] = BatchAction.UPGRADE
+
+    if args.share_codes:
+        matched, unknown = resolve_share_codes(args.share_codes, catalog)
+        if unknown:
+            print(f"Warning: unknown share code(s): {', '.join(unknown)}", file=sys.stderr)
+        for pkg in matched:
+            if pkg.state == PackageState.UPGRADABLE:
+                selections[pkg.name] = BatchAction.UPGRADE
+            elif pkg.state == PackageState.AVAILABLE:
+                selections[pkg.name] = BatchAction.INSTALL
+            else:
+                print(f"Note: {pkg.name} ({pkg.share_code}) is already up-to-date.")
+
+    for name in args.install or []:
+        if name not in by_name:
+            print(f"Warning: '{name}' not found in Store index (skipping).", file=sys.stderr)
+            continue
+        selections[name] = BatchAction.INSTALL
+
+    for name in args.remove or []:
+        if name not in by_name:
+            print(f"Warning: '{name}' not found in Store index (skipping).", file=sys.stderr)
+            continue
+        selections[name] = BatchAction.REMOVE
+
+    if not selections:
+        print("No valid Store actions queued.")
+        return 0
+
+    disk_check = estimate_batch_disk_check(
+        selections,
+        by_name,
+        use_apt_simulate=(not args.demo and source_mode == SourceMode.APT),
+    )
+    if disk_check.low_space_warning and not args.force_low_disk:
+        warn_mb = MIN_FREE_BYTES_AFTER_INSTALL // (1024 * 1024)
+        print(
+            f"ERROR: Projected free space ({format_bytes(disk_check.projected_free_bytes)}) "
+            f"is below the {warn_mb} MB safety floor. Re-run with --force-low-disk to override.",
+            file=sys.stderr,
+        )
+        return 2
+
+    if args.demo:
+        def _demo_runner(cmd, log_cb, prog_cb, cancel_ev):
+            if log_cb:
+                log_cb(f"[DEMO] {' '.join(cmd)}")
+            return 0, ["[DEMO] OK"], False
+
+        summary = execute_batch(
+            selections,
+            packages_by_name=by_name,
+            source_mode=source_mode,
+            dry_run=True,
+            auto_clean=(not args.no_clean),
+            log=print,
+            cmd_runner=_demo_runner,
+        )
+    else:
+        summary = execute_batch(
+            selections,
+            packages_by_name=by_name,
+            source_mode=source_mode,
+            dry_run=args.dry_run,
+            auto_clean=(not args.no_clean),
+            log=print,
+        )
+
+    print(
+        f"\nBatch finished: {len(summary.succeeded)} succeeded, {len(summary.failed)} failed"
+        + (" (fault-tolerant fallback used)" if summary.used_fallback else "")
+        + (" [cache cleaned]" if summary.cleaned_cache else "")
+    )
+    for o in summary.outcomes:
+        tag = "OK" if o.success else "FAIL"
+        print(f"  [{tag}] {o.action.value} {o.package}: {o.message}")
+
+    return 0 if summary.all_ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
