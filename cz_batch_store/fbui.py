@@ -29,6 +29,7 @@ from . import __version__
 from .config import (
     APP_TITLE,
     DEFAULT_EXPORT_PATH,
+    LEGACY_EXPORT_PATH,
     DEFAULT_FB_DEVICES,
     DEFAULT_KBD_DEVICES,
     FB_HEIGHT,
@@ -484,6 +485,8 @@ class FramebufferStoreApp:
             f"Cat : {pkg.effective_category}  Arch: {pkg.architecture}",
             f"Size: {format_bytes(pkg.estimated_install_bytes)} installed",
         ]
+        if pkg.repo:
+            lines.append(f"Repo: {pkg.repo} (not the official Store)")
         if pkg.maintainer:
             lines.append(f"By  : {pkg.maintainer}")
         if pkg.md5:
@@ -580,7 +583,9 @@ class FramebufferStoreApp:
                 mark = "+" if act == BatchAction.INSTALL else ("^" if act == BatchAction.UPGRADE else "-")
                 mcol = COL_GREEN if act == BatchAction.INSTALL else (COL_YELLOW if act == BatchAction.UPGRADE else COL_RED)
                 c.draw_text(8, y, f"[{mark}]", mcol)
-                c.draw_text(30, y, name, COL_TEXT, max_chars=44)
+                pkg = self.packages_by_name.get(name)
+                source = f" <{pkg.repo}>" if pkg and pkg.repo else ""
+                c.draw_text(30, y, name[: 44 - len(source)] + source, COL_YELLOW if source else COL_TEXT, max_chars=44)
                 y += 13
 
             c.fill_rect(0, 154, FB_WIDTH, 16, COL_BAR)
@@ -1012,12 +1017,17 @@ class FramebufferStoreApp:
             n, _ = export_installed_store_apps(self.packages, DEFAULT_EXPORT_PATH)
             self.status_msg = f"Exported {n} apps"
         elif key == "i":
-            if DEFAULT_EXPORT_PATH.is_file():
-                sels, _, _ = plan_import_selections(DEFAULT_EXPORT_PATH, self.packages_by_name)
-                self.selections.update(sels)
-                self.status_msg = f"Imported {len(sels)}"
-            else:
+            saved = next((f for f in (DEFAULT_EXPORT_PATH, LEGACY_EXPORT_PATH) if f.is_file()), None)
+            if saved is None:
                 self.status_msg = "No saved profile"
+            else:
+                try:
+                    sels, _, missing = plan_import_selections(saved, self.packages_by_name)
+                except (OSError, ValueError):
+                    self.status_msg = f"Bad file: {saved.name}"
+                else:
+                    self.selections.update(sels)
+                    self.status_msg = f"Imported {len(sels)}" + (f", {len(missing)} missing" if missing else "")
         elif key == "s":
             if self.source_mode == SourceMode.APT and self._needs_sudo_auth():
                 self.auth_next_action = "SYNC"

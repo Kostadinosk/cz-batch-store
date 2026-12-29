@@ -19,6 +19,7 @@ from .config import (
     privilege_prefix,
 )
 from .config import APT_ENV, PACKAGE_NAME_RE
+from . import repos
 from .dpkg_state import compare_versions
 from .models import StorePackage
 
@@ -90,7 +91,24 @@ def sync_store_repo(
     ok, msg = ensure_repo_registered(source_file=source_file, log=log)
     if not ok:
         return False, msg
+    if log:
+        log("Syncing Cardputer Zero Store index...")
+    ok, msg = sync_source(source_file, log=log)
+    if not ok:
+        return ok, msg
+    failed = []
+    for extra in repos.load_repos():
+        if log:
+            log(f"Syncing repository {extra.name}...")
+        if not sync_source(repos.source_file(extra), log=log)[0]:
+            failed.append(extra.name)
+    if failed:
+        return True, f"Store synced; failed: {', '.join(failed)}"
+    return True, "Store repository synced."
 
+
+def sync_source(source_file: Path, log: Optional[LogCallback] = None) -> tuple[bool, str]:
+    """`apt-get update` for one source file only."""
     prefix = privilege_prefix()
     cmd = [
         *prefix,
@@ -102,8 +120,6 @@ def sync_store_repo(
         "-o=Dir::Etc::sourceparts=-",
         "-o=APT::Get::List-Cleanup=0",
     ]
-    if log:
-        log("Syncing Cardputer Zero Store index...")
     try:
         proc = subprocess.Popen(
             cmd,
@@ -124,7 +140,7 @@ def sync_store_repo(
         # apt-get update exits 0 even when the download failed and the old index stays.
         failed = [ln for ln in lines if ln.startswith(("Err:", "E:", "W: Failed to fetch"))]
         if rc == 0 and not failed:
-            return True, "Store repository synced."
+            return True, "Synced."
         lines = failed or lines
         tail = " | ".join(lines[-3:]) if lines else f"exit code {rc}"
         return False, f"apt-get update failed: {tail}"
@@ -245,20 +261,33 @@ def parse_packages_text(raw_text: str) -> List[StorePackage]:
     return sorted(by_name.values(), key=lambda p: p.name.lower())
 
 
-def load_store_packages(lists_dir: Path = APT_LISTS_DIR) -> List[StorePackage]:
-    """Load and merge all Cardputer Zero Store APT Packages files (strictly isolated from Debian base)."""
-    index_files = find_store_index_files(lists_dir)
-    if not index_files:
-        return []
-    combined_chunks: list[str] = []
-    for path in index_files:
+def _parse_files(paths: Iterable[Path]) -> List[StorePackage]:
+    chunks: list[str] = []
+    for path in paths:
         try:
             text = _read_index_file(path)
-            if text:
-                combined_chunks.append(text)
         except OSError:
             continue
-    return parse_packages_text("\n\n".join(combined_chunks))
+        if text:
+            chunks.append(text)
+    return parse_packages_text("\n\n".join(chunks))
+
+
+def load_store_packages(lists_dir: Path = APT_LISTS_DIR) -> List[StorePackage]:
+    """The Store's packages plus those of added repositories, never Debian's own.
+
+    A name the Store has always means the Store's package.
+    """
+    extra: dict[str, StorePackage] = {}
+    for added in repos.load_repos():
+        prefix = repos.lists_prefix(added)
+        files = sorted(lists_dir.glob("*")) if lists_dir.is_dir() else []
+        for pkg in _parse_files(f for f in files if f.name.startswith(prefix) and "_Packages" in f.name and not f.name.endswith(".FAILED")):
+            pkg.repo = added.name
+            if pkg.name not in extra or compare_versions(extra[pkg.name].version, pkg.version) < 0:
+                extra[pkg.name] = pkg
+    merged = {**extra, **{p.name: p for p in _parse_files(find_store_index_files(lists_dir))}}
+    return sorted(merged.values(), key=lambda p: p.name.lower())
 
 
 def load_demo_packages() -> List[StorePackage]:

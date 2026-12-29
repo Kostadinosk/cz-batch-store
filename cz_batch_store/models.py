@@ -51,6 +51,7 @@ class StorePackage:
     share_code: str = ""
     app_uuid: str = ""
     review_status: str = "approved"
+    repo: str = ""  # name of an added repository; empty for the official Store
 
     # Runtime state populated by dpkg_state
     installed_version: Optional[str] = None

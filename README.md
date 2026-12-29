@@ -1,4 +1,4 @@
-# Cardputer Zero Bulk Store Installer (`cz-batch-store` v2.2.3)
+# Cardputer Zero Bulk Store Installer (`cz-batch-store` v2.3.0)
 
 A lightweight, zero-external-dependency Python 3 bulk Store manager for the **M5Stack Cardputer Zero** (`arm64` Debian Linux) with both a **native 320×170 direct-framebuffer UI** (`Terminal=false`, compatible with stock APPLaunch and community launchers like `cardputerzero-launcher`) and an **ergonomic `curses` TUI + CLI** for SSH/terminal use.
 
@@ -13,9 +13,9 @@ A lightweight, zero-external-dependency Python 3 bulk Store manager for the **M5
 
 ## Installation on Cardputer Zero
 ```bash
-scp cz-batch-store_2.2.3_arm64.deb user@cardputerzero:~
+scp cz-batch-store_2.3.0_arm64.deb user@cardputerzero:~
 ssh user@cardputerzero
-sudo apt install ./cz-batch-store_2.2.3_arm64.deb
+sudo apt install ./cz-batch-store_2.3.0_arm64.deb
 ```
 
 ## Usage
@@ -66,6 +66,33 @@ The Cardputer Zero APT repository itself is still unsigned (`trusted=yes`), so t
 - **Approved Review-Status Guard**: Filters `registry.json` entries to `review_status == "approved"` by default (override with `--allow-unapproved`).
 - **Batch Share Codes & Store Number Keys**: Press `5` (or run `--share-codes CODE1 CODE2`) to batch-queue CardputerZero Hub share codes; `4` Back, `6` Install, `7` Upgrade, `8` Remove.
 - **AppBuilder Manifest**: Includes `app-builder.json` ready for `czdev publish`.
+
+## Your own repositories
+
+Over SSH or a terminal:
+
+```bash
+cz-batch-store --add-repo mylab https://apt.example.org/cz --key mylab.asc   # or --unsigned
+cz-batch-store --sync
+cz-batch-store --repos
+cz-batch-store --remove-repo mylab
+```
+
+`--suite` (default `stable`) and `--component` (default `main`) match the repository's layout.
+Their apps appear in the normal list in APT mode and are marked `<mylab>` before you install.
+A repository can run anything as root on your Cardputer, so add only ones you trust. It is ranked below Debian and the Store, and cannot replace their packages. A host that apt already uses is refused.
+
+## Setup file
+
+`cz-batch-store --export` (or `e` in the app) saves your installed Store apps and added repositories to `~/.config/cz-batch-store/setup.json`. To restore on another card:
+
+```bash
+cz-batch-store --sync
+cz-batch-store --import setup.json               # shows any repositories it names
+cz-batch-store --import setup.json --add-repos   # adds them, then installs the apps
+```
+
+The `i` key queues the apps from the same file; it never adds repositories.
 
 ## Licence
 

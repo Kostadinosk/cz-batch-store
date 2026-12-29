@@ -15,6 +15,7 @@ from . import __version__
 from .config import (
     APP_TITLE,
     DEFAULT_EXPORT_PATH,
+    LEGACY_EXPORT_PATH,
     MIN_FREE_BYTES_AFTER_INSTALL,
     has_passwordless_sudo,
     is_root,
@@ -412,6 +413,8 @@ class BatchStoreTUI:
             f"Category: {pkg.effective_category} ({pkg.architecture})",
             f"Size    : {format_bytes(pkg.estimated_install_bytes)} installed",
         ]
+        if pkg.repo:
+            lines.append(f"Repo    : {pkg.repo} (not the official Store)")
         if pkg.maintainer:
             lines.append(f"Author  : {pkg.maintainer}")
         if pkg.md5:
@@ -515,7 +518,9 @@ class BatchStoreTUI:
             items = [(n, BatchAction.REMOVE) for n in disk_check.extra_removals] + sorted(self.selections.items())
             for i in range(min(avail_rows, len(items))):
                 name, act = items[i]
-                _safe_addstr(stdscr, row + i, 0, _truncate(f" {_action_marker(act)} {name}", max_x))
+                pkg = self.packages_by_name.get(name)
+                source = f" <{pkg.repo}>" if pkg and pkg.repo else ""
+                _safe_addstr(stdscr, row + i, 0, _truncate(f" {_action_marker(act)} {name}{source}", max_x))
 
             prompt = "y:Proceed (LOW DISK!)  n/Esc:Cancel" if disk_check.low_space_warning else "y/Enter:Proceed  n/Esc:Cancel"
             _safe_addstr(stdscr, max_y - 1, 0, _truncate(prompt, max_x - 1), curses.color_pair(1))
@@ -730,12 +735,17 @@ class BatchStoreTUI:
                 n, path = export_installed_store_apps(self.packages, DEFAULT_EXPORT_PATH)
                 self.status_msg = f"Exported {n} apps -> {path.name}"
             elif ch in (ord("i"), ord("I")):
-                if DEFAULT_EXPORT_PATH.is_file():
-                    sels, up_to_date, missing = plan_import_selections(DEFAULT_EXPORT_PATH, self.packages_by_name)
-                    self.selections.update(sels)
-                    self.status_msg = f"Imported {len(sels)} queued ({len(up_to_date)} ok, {len(missing)} miss)"
-                else:
+                saved = next((f for f in (DEFAULT_EXPORT_PATH, LEGACY_EXPORT_PATH) if f.is_file()), None)
+                if saved is None:
                     self.status_msg = f"No profile at {DEFAULT_EXPORT_PATH}"
+                else:
+                    try:
+                        sels, up_to_date, missing = plan_import_selections(saved, self.packages_by_name)
+                    except (OSError, ValueError) as exc:
+                        self.status_msg = f"Bad file: {exc}"
+                    else:
+                        self.selections.update(sels)
+                        self.status_msg = f"Imported {len(sels)} queued ({len(up_to_date)} ok, {len(missing)} miss)"
             elif ch in (ord("s"), ord("S")):
                 self._run_sync(stdscr)
             elif ch in (ord("x"), ord("X")):

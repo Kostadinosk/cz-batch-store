@@ -40,7 +40,8 @@ APT_LOCK_FILES = (
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / APP_ID
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / APP_ID
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / APP_ID
-DEFAULT_EXPORT_PATH = CONFIG_DIR / "installed-apps.txt"
+DEFAULT_EXPORT_PATH = CONFIG_DIR / "setup.json"
+LEGACY_EXPORT_PATH = CONFIG_DIR / "installed-apps.txt"
 PENDING_JOURNAL_PATH = STATE_DIR / "pending.json"
 
 # Debian package name rules. Names from the network reach file paths and apt's argv.
