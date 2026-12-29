@@ -69,4 +69,4 @@ The Cardputer Zero APT repository itself is still unsigned (`trusted=yes`), so t
 
 ## Licence
 
-Copyright (C) 2026 Kostadinosk. GPL-3.0-or-later; see [LICENSE](LICENSE).
+Copyright (C) 2026 Konstantinos Kourtis. GPL-3.0-or-later; see [LICENSE](LICENSE).

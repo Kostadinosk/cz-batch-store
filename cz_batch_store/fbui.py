@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Kostadinosk
+# Copyright (C) 2026 Konstantinos Kourtis
 """Native 320x170 direct-framebuffer (/dev/fb_lcd) + evdev frontend for Cardputer Zero (v2.1.0).
 
 Zero external dependencies (Python 3 stdlib only):

@@ -73,7 +73,7 @@ Version: ${VERSION}
 Section: admin
 Priority: optional
 Architecture: ${ARCH}
-Maintainer: Kostadinosk <Kostadinosk@users.noreply.github.com>
+Maintainer: Konstantinos Kourtis <Kostadinosk@users.noreply.github.com>
 Installed-Size: ${INSTALLED_SIZE}
 Depends: python3 (>= 3.9), apt, dpkg, sudo
 Description: Cardputer Zero Bulk Store Installer
