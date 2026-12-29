@@ -16,6 +16,7 @@ from .config import (
     REPO_SOURCE_LINE,
     privilege_prefix,
 )
+from .config import APT_ENV, PACKAGE_NAME_RE
 from .dpkg_state import compare_versions
 from .models import StorePackage
 
@@ -91,6 +92,8 @@ def sync_store_repo(
     prefix = privilege_prefix()
     cmd = [
         *prefix,
+        "env",
+        *APT_ENV,
         "apt-get",
         "update",
         f"-o=Dir::Etc::sourcelist={source_file}",
@@ -102,6 +105,7 @@ def sync_store_repo(
     try:
         proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -115,8 +119,11 @@ def sync_store_repo(
             if log:
                 log(clean)
         rc = proc.wait(timeout=120)
-        if rc == 0:
+        # apt-get update exits 0 even when the download failed and the old index stays.
+        failed = [ln for ln in lines if ln.startswith(("Err:", "E:", "W: Failed to fetch"))]
+        if rc == 0 and not failed:
             return True, "Store repository synced."
+        lines = failed or lines
         tail = " | ".join(lines[-3:]) if lines else f"exit code {rc}"
         return False, f"apt-get update failed: {tail}"
     except (OSError, subprocess.SubprocessError) as exc:
@@ -201,7 +208,7 @@ def parse_packages_text(raw_text: str) -> List[StorePackage]:
 
         pkg_name = fields.get("package", "").strip()
         version = fields.get("version", "").strip()
-        if not pkg_name or not version:
+        if not PACKAGE_NAME_RE.fullmatch(pkg_name) or not version:
             continue
 
         desc_full = fields.get("description", "").strip()

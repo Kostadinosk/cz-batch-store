@@ -6,34 +6,12 @@ import os
 import re
 import shutil
 import subprocess
-from typing import Mapping, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Mapping, Optional
 
 from .config import MIN_FREE_BYTES_AFTER_INSTALL, ROOTFS_PATH
+from .dpkg_state import get_installed_packages
 from .models import BatchAction, DiskCheckResult, StorePackage
-
-_SIZE_UNIT_MULT = {
-    "b": 1,
-    "kb": 1000,
-    "kib": 1024,
-    "mb": 1000**2,
-    "mib": 1024**2,
-    "gb": 1000**3,
-    "gib": 1024**3,
-}
-
-_RE_ADDITIONAL = re.compile(
-    r"After this operation,\s+([0-9][0-9.,]*)\s*([kKmMgG]?i?[bB])\s+of additional disk space will be used",
-    re.IGNORECASE,
-)
-_RE_FREED = re.compile(
-    r"After this operation,\s+([0-9][0-9.,]*)\s*([kKmMgG]?i?[bB])\s+disk space will be freed",
-    re.IGNORECASE,
-)
-_RE_ARCHIVE = re.compile(
-    r"Need to get\s+([0-9][0-9.,]*)\s*([kKmMgG]?i?[bB])(?:/[0-9.,]+\s*[kKmMgG]?i?[bB])?\s+of archives",
-    re.IGNORECASE,
-)
-
 
 def get_disk_usage(path: str = ROOTFS_PATH) -> tuple[int, int]:
     """Return (total_bytes, available_bytes) for the filesystem containing `path`."""
@@ -58,85 +36,69 @@ def format_bytes(num_bytes: int) -> str:
     return f"{sign}{int(val)}T"
 
 
-def _parse_apt_size(num_str: str, unit_str: str) -> int:
-    clean_num = num_str.replace(",", "")
-    try:
-        val = float(clean_num)
-    except ValueError:
-        return 0
-    mult = _SIZE_UNIT_MULT.get(unit_str.lower(), 1)
-    return int(round(val * mult))
+_RE_INST = re.compile(r"^Inst (\S+) (?:\[[^\]]*\] )?\((\S+)")
+_RE_REMV = re.compile(r"^(?:Remv|Purg) (\S+)")
 
 
-def parse_apt_simulate_output(output: str) -> Optional[Tuple[int, int]]:
-    """Parse `apt-get --simulate` output -> (net_delta_bytes, archive_bytes) or None."""
-    net_delta: Optional[int] = None
-    m_add = _RE_ADDITIONAL.search(output)
-    if m_add:
-        net_delta = _parse_apt_size(m_add.group(1), m_add.group(2))
-    else:
-        m_free = _RE_FREED.search(output)
-        if m_free:
-            net_delta = -_parse_apt_size(m_free.group(1), m_free.group(2))
-
-    archive_bytes = 0
-    m_arch = _RE_ARCHIVE.search(output)
-    if m_arch:
-        archive_bytes = _parse_apt_size(m_arch.group(1), m_arch.group(2))
-
-    if net_delta is None:
-        return None
-    return net_delta, archive_bytes
+@dataclass
+class AptProbe:
+    net_delta_bytes: int = 0
+    archive_bytes: int = 0
+    extra_removals: list[str] = field(default_factory=list)
+    error: str = ""
 
 
-def probe_apt_disk_delta(
-    selections: Mapping[str, BatchAction],
-    *,
-    timeout: int = 12,
-) -> Optional[Tuple[int, int]]:
-    """Run `apt-get --simulate` to compute exact transitive dependency + archive disk usage."""
+def _run(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
+    env = dict(os.environ, LC_ALL="C")
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, check=False, stdin=subprocess.DEVNULL)
+
+
+def _sizes(wanted: Mapping[str, str], timeout: int) -> dict[str, tuple[int, int]]:
+    """{name: (installed_bytes, download_bytes)} for the exact versions apt would install."""
+    if not wanted:
+        return {}
+    shown = _run(["apt-cache", "show", *(f"{n}={v}" for n, v in wanted.items())], timeout).stdout
+    sizes: dict[str, tuple[int, int]] = {}
+    for stanza in shown.split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in stanza.splitlines() if ": " in line and not line.startswith(" "))
+        name = fields.get("Package")
+        if name in wanted and fields.get("Version") == wanted[name]:
+            download = int(fields.get("Size") or 0)
+            installed = int(fields.get("Installed-Size") or 0) * 1024
+            sizes[name] = (installed or 3 * download, download)
+    return sizes
+
+
+def probe_apt_disk_delta(selections: Mapping[str, BatchAction], *, timeout: int = 60) -> Optional[AptProbe]:
+    """Simulate the whole batch: everything apt would add or remove, not just what was picked."""
     if not selections or not shutil.which("apt-get"):
         return None
-
-    total_net = 0
-    total_archive = 0
-    any_simulated = False
-
-    env = os.environ.copy()
-    env["LC_ALL"] = "C"
-
-    for action in (BatchAction.REMOVE, BatchAction.UPGRADE, BatchAction.INSTALL):
-        pkgs = sorted(name for name, act in selections.items() if act == action)
-        if not pkgs:
-            continue
-        if action == BatchAction.REMOVE:
-            cmd = ["apt-get", "--simulate", "remove", *pkgs]
-        elif action == BatchAction.UPGRADE:
-            cmd = ["apt-get", "--simulate", "install", "--only-upgrade", *pkgs]
-        else:
-            cmd = ["apt-get", "--simulate", "install", "--no-install-recommends", *pkgs]
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                env=env,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-
-        parsed = parse_apt_simulate_output(proc.stdout + "\n" + proc.stderr)
-        if parsed is None:
-            continue
-        any_simulated = True
-        total_net += parsed[0]
-        total_archive += parsed[1]
-
-    if not any_simulated:
+    args = [n + ("-" if a == BatchAction.REMOVE else "") for n, a in sorted(selections.items())]
+    try:
+        proc = _run(["apt-get", "--simulate", "install", "--no-install-recommends", *args], timeout)
+        if proc.returncode != 0:
+            errors = [ln for ln in (proc.stdout + proc.stderr).splitlines() if ln.startswith("E:")]
+            return AptProbe(error=errors[0] if errors else "apt-get could not plan this batch")
+        installs: dict[str, str] = {}
+        removals: list[str] = []
+        for line in proc.stdout.splitlines():
+            if m := _RE_INST.match(line):
+                installs[m.group(1)] = m.group(2)
+            elif m := _RE_REMV.match(line):
+                removals.append(m.group(1))
+        sizes = _sizes(installs, timeout)
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
-    return total_net, total_archive
+
+    installed = get_installed_packages()
+    probe = AptProbe(extra_removals=sorted(n for n in removals if selections.get(n) != BatchAction.REMOVE))
+    for name in installs:
+        new, download = sizes.get(name, (0, 0))
+        old = installed.get(name, ("", 0))[1] * 1024
+        probe.net_delta_bytes += new - old
+        probe.archive_bytes += download
+    probe.net_delta_bytes -= sum(installed.get(n, ("", 0))[1] * 1024 for n in removals)
+    return probe
 
 
 def estimate_batch_disk_check(
@@ -162,12 +124,17 @@ def estimate_batch_disk_check(
     apt_simulated = False
     net_delta = 0
     archive_bytes = 0
+    extra_removals: list[str] = []
+    apt_error = ""
 
     if use_apt_simulate and selections:
         probed = probe_apt_disk_delta(selections)
         if probed is not None:
-            net_delta, archive_bytes = probed
-            apt_simulated = True
+            apt_error = probed.error
+            if not apt_error:
+                net_delta, archive_bytes = probed.net_delta_bytes, probed.archive_bytes
+                extra_removals = probed.extra_removals
+                apt_simulated = True
 
     if not apt_simulated:
         for pkg_name, action in selections.items():
@@ -198,4 +165,6 @@ def estimate_batch_disk_check(
         min_free_threshold_bytes=min_free_bytes,
         low_space_warning=low_space_warning,
         apt_simulated=apt_simulated,
+        extra_removals=extra_removals,
+        apt_error=apt_error,
     )

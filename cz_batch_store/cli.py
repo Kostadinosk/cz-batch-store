@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from . import __version__
-from .config import DEFAULT_EXPORT_PATH, MIN_FREE_BYTES_AFTER_INSTALL
+from .config import DEFAULT_EXPORT_PATH, MIN_FREE_BYTES_AFTER_INSTALL, ensure_sudo
 from .disk import estimate_batch_disk_check, format_bytes, get_disk_usage
 from .dpkg_state import annotate_package_states
 from .fbui import find_framebuffer_device, find_keyboard_device, launch_fbui
 from .models import BatchAction, PackageState, SourceMode, StorePackage
 from .profiles import export_installed_store_apps, plan_import_selections
-from .journal import reconcile_pending_journal
-from .registry import load_cached_registry, resolve_share_codes, sync_registry
+from .journal import clear_pending_journal, reconcile_pending_journal
+from .registry import annotate_share_codes, load_cached_registry, resolve_share_codes, sync_registry, sync_share_codes
 from .repo import load_demo_packages, load_store_packages, sync_store_repo
 from .runner import execute_batch
 from .tui import launch_tui
@@ -31,7 +33,9 @@ def _load_catalog(demo: bool, source_mode: SourceMode, allow_unapproved: bool = 
         }
         return annotate_package_states(pkgs, installed_map=fake_installed)
     if source_mode == SourceMode.APT:
-        return annotate_package_states(load_store_packages())
+        packages = load_store_packages()
+        annotate_share_codes(packages)
+        return annotate_package_states(packages)
     return annotate_package_states(load_cached_registry(source_mode, allow_unapproved=allow_unapproved))
 
 
@@ -72,6 +76,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Batch-install/upgrade Store apps listed in an exported profile file",
     )
     parser.add_argument("--force-low-disk", action="store_true", help="Proceed even if projected free space < 512 MB")
+    parser.add_argument("--allow-removals", action="store_true", help="Also remove packages that depend on or conflict with your choices")
+    parser.add_argument("--resume", action="store_true", help="Run the actions an interrupted batch did not finish")
+    parser.add_argument("--discard-pending", action="store_true", help="Forget the actions of an interrupted batch")
     return parser
 
 
@@ -94,6 +101,16 @@ def _launch_interactive(args: argparse.Namespace, source_mode: SourceMode) -> in
     return launch_tui(demo_mode=args.demo, dry_run=args.dry_run, source_mode=source_mode, auto_clean=auto_clean)
 
 
+def _run_cancellable(selections: Dict[str, BatchAction], **kwargs):
+    """execute_batch with Ctrl+C turned into a safe cancel."""
+    cancel = threading.Event()
+    previous = signal.signal(signal.SIGINT, lambda *_: cancel.set())
+    try:
+        return execute_batch(selections, cancel_event=cancel, **kwargs)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -108,19 +125,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         args.export is not None,
         args.import_path is not None,
         args.share_codes is not None,
+        args.resume,
+        args.discard_pending,
     ])
 
     if not headless:
         return _launch_interactive(args, source_mode)
 
+    pending: Dict[str, BatchAction] = {}
+    if args.discard_pending:
+        clear_pending_journal()
+        print("Forgot the interrupted batch.")
+        if not any([args.sync, args.list, args.install, args.remove, args.upgrade_all, args.export, args.import_path, args.share_codes]):
+            return 0
     if not args.demo:
         rec = reconcile_pending_journal()
         if rec.had_pending and rec.summary_message:
             print(f"[Recovery] {rec.summary_message}")
+            pending = rec.remaining_actions
+            if pending and not args.resume:
+                listed = ", ".join(f"{a.value} {n}" for n, a in sorted(pending.items()))
+                print(f"  Unfinished: {listed}. Use --resume to run them or --discard-pending to forget them.")
 
     if args.sync:
         if source_mode == SourceMode.APT:
+            if not ensure_sudo():
+                print("ERROR: Administrator rights are needed to sync.", file=sys.stderr)
+                return 1
             ok, msg = sync_store_repo(log=print)
+            if ok:
+                sync_share_codes()
         else:
             ok, msg = sync_registry(source_mode, allow_unapproved=args.allow_unapproved, log=print)
         print(msg)
@@ -128,6 +162,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 1
 
     catalog = _load_catalog(demo=args.demo, source_mode=source_mode, allow_unapproved=args.allow_unapproved)
+    if args.share_codes and not args.demo and catalog and not any(p.share_code for p in catalog):
+        sync_share_codes(log=print)
+        annotate_share_codes(catalog)
     by_name = {p.name: p for p in catalog}
 
     if args.export is not None:
@@ -145,7 +182,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not any([args.install, args.remove, args.upgrade_all, args.import_path]):
             return 0
 
-    selections: Dict[str, BatchAction] = {}
+    selections: Dict[str, BatchAction] = dict(pending) if args.resume else {}
 
     if args.import_path is not None:
         imp = Path(args.import_path)
@@ -194,8 +231,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     disk_check = estimate_batch_disk_check(
         selections,
         by_name,
-        use_apt_simulate=(not args.demo and source_mode == SourceMode.APT),
+        use_apt_simulate=(not args.demo),
     )
+    if disk_check.apt_error:
+        print(f"Warning: couldn't plan with apt ({disk_check.apt_error}); sizes are estimates.", file=sys.stderr)
+    extra = disk_check.extra_removals
+    if extra:
+        print(f"This batch would also remove: {', '.join(extra)}", file=sys.stderr)
+        if not args.allow_removals:
+            print("ERROR: Nothing was changed. Re-run with --allow-removals to allow it.", file=sys.stderr)
+            return 2
     if disk_check.low_space_warning and not args.force_low_disk:
         warn_mb = MIN_FREE_BYTES_AFTER_INSTALL // (1024 * 1024)
         print(
@@ -211,7 +256,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 log_cb(f"[DEMO] {' '.join(cmd)}")
             return 0, ["[DEMO] OK"], False
 
-        summary = execute_batch(
+        summary = _run_cancellable(
             selections,
             packages_by_name=by_name,
             source_mode=source_mode,
@@ -221,13 +266,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             cmd_runner=_demo_runner,
         )
     else:
-        summary = execute_batch(
+        if not args.dry_run and not ensure_sudo():
+            print("ERROR: Administrator rights are needed. Run from a terminal or with passwordless sudo.", file=sys.stderr)
+            return 1
+        summary = _run_cancellable(
             selections,
             packages_by_name=by_name,
             source_mode=source_mode,
             dry_run=args.dry_run,
             auto_clean=(not args.no_clean),
             log=print,
+            allowed_removals=set(extra),
         )
 
     print(

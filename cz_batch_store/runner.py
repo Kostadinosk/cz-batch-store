@@ -14,7 +14,8 @@ import time
 from pathlib import Path
 from typing import Callable, List, Mapping, Optional, Sequence
 
-from .config import APT_LOCK_FILES, privilege_prefix
+from . import config
+from .config import APT_ENV, APT_LOCK_FILES, privilege_prefix
 from .models import (
     BatchAction,
     PackageOpOutcome,
@@ -23,7 +24,8 @@ from .models import (
     StorePackage,
     TransactionSummary,
 )
-from .journal import clear_pending_journal, write_pending_journal
+from .dpkg_state import get_half_configured
+from .journal import batch_lock, finish_pending_journal, write_pending_journal
 from .registry import download_package_deb
 
 LogCallback = Callable[[str], None]
@@ -42,12 +44,13 @@ def is_apt_lock_held(lock_paths: Sequence[Path] = APT_LOCK_FILES) -> Optional[Pa
         fd = -1
         try:
             fd = os.open(str(path), os.O_RDWR)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            # dpkg and apt take fcntl() record locks, which flock() does not see.
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.lockf(fd, fcntl.LOCK_UN)
         except OSError as exc:
-            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+            if fd >= 0 and exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
                 return path
-            # PermissionError (EPERM/EACCES on open when non-root) -> cannot probe, treat as unknown/free
+            # Couldn't even open it (non-root): unknown. apt's DPkg::Lock::Timeout does the waiting.
             continue
         finally:
             if fd >= 0:
@@ -104,52 +107,72 @@ def parse_apt_status_line(line: str) -> Optional[ProgressUpdate]:
     return ProgressUpdate(percent=pct, phase=phase, package=pkg, raw_line=line.strip())
 
 
+_DPKG_OUTPUT = ("pmstatus:", "Unpacking ", "Setting up ", "Removing ")
+
+
+class SudoKeepAlive:
+    """Refresh the sudo ticket while a batch runs, so later steps don't need a password."""
+
+    def __init__(self, interval: float = 60.0) -> None:
+        self._interval = interval
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def __enter__(self) -> "SudoKeepAlive":
+        if not config.is_root() and shutil.which("sudo"):
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            subprocess.run(["sudo", "-n", "-v"], stdin=subprocess.DEVNULL, capture_output=True, check=False)
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join()
+
+
 def default_command_runner(
     cmd: Sequence[str],
     log: Optional[LogCallback] = None,
     progress: Optional[ProgressCallback] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> tuple[int, List[str], bool]:
-    """Run an APT command non-interactively with APT::Status-Fd progress and cancellation."""
-    env = os.environ.copy()
-    env["DEBIAN_FRONTEND"] = "noninteractive"
-    env["APT_LISTCHANGES_FRONTEND"] = "none"
-    env["NEEDRESTART_MODE"] = "a"
-    env["LC_ALL"] = "C"
+    """Run an APT command non-interactively, with progress and cancellation.
 
+    Cancelling stops a command only while nothing has been unpacked or removed yet.
+    """
+    env = dict(os.environ, **dict(item.split("=", 1) for item in APT_ENV))
     cmd_list = list(cmd)
-    use_status_fd = any(os.path.basename(c) == "apt-get" for c in cmd_list[:2])
-    r_fd = w_fd = -1
-    pass_fds: tuple[int, ...] = ()
-
-    if use_status_fd and progress is not None:
-        r_fd, w_fd = os.pipe()
-        apt_idx = next(i for i, c in enumerate(cmd_list) if os.path.basename(c) == "apt-get")
-        cmd_list.insert(apt_idx + 1, f"-o=APT::Status-Fd={w_fd}")
-        pass_fds = (w_fd,)
+    apt_idx = next((i for i, c in enumerate(cmd_list) if os.path.basename(c) == "apt-get"), None)
+    if apt_idx is not None and "--simulate" not in cmd_list and "clean" not in cmd_list:
+        # sudo closes extra descriptors, so open one after it. It must not be fd 1 itself: apt
+        # marks the status fd close-on-exec, which would take stdout away from setup scripts.
+        cmd_list[apt_idx : apt_idx + 1] = ["sh", "-c", 'exec "$0" -o APT::Status-Fd=3 "$@" 3>&1', cmd_list[apt_idx]]
 
     lines: List[str] = []
     cancelled = False
+    dpkg_started = bool({"dpkg", "clean"} & set(cmd_list))
 
     try:
         proc = subprocess.Popen(
             cmd_list,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            pass_fds=pass_fds,
             env=env,
+            preexec_fn=os.setpgrp,  # so Ctrl+C reaches us and not dpkg
         )
-        if w_fd >= 0:
-            os.close(w_fd)
-            w_fd = -1
-
         assert proc.stdout is not None
         out_fd = proc.stdout.fileno()
-        watch_fds = [out_fd] + ([r_fd] if r_fd >= 0 else [])
-        buffers = {fd: b"" for fd in watch_fds}
+        buffer = b""
 
-        while watch_fds:
-            if cancel_event is not None and cancel_event.is_set():
+        while True:
+            # Read whatever is waiting first: it may be the line saying dpkg has started.
+            pending = select.select([out_fd], [], [], 0)[0]
+            if cancel_event is not None and cancel_event.is_set() and not dpkg_started and not pending:
                 cancelled = True
                 proc.terminate()
                 try:
@@ -159,44 +182,42 @@ def default_command_runner(
                     proc.wait(timeout=3)
                 break
 
-            ready, _, _ = select.select(watch_fds, [], [], 0.15)
-            for fd in ready:
-                chunk = os.read(fd, 4096)
-                if not chunk:
-                    watch_fds.remove(fd)
+            if not select.select([out_fd], [], [], 0.15)[0]:
+                continue
+            chunk = os.read(out_fd, 4096)
+            if not chunk:
+                break
+            buffer += chunk
+            while b"\n" in buffer:
+                raw_line, buffer = buffer.split(b"\n", 1)
+                text = raw_line.decode("utf-8", errors="replace").rstrip("\r")
+                if text.startswith(_DPKG_OUTPUT):
+                    dpkg_started = True
+                if text.startswith(("dlstatus:", "pmstatus:")):
+                    upd = parse_apt_status_line(text)
+                    if upd and progress:
+                        progress(upd)
                     continue
-                buffers[fd] += chunk
-                while b"\n" in buffers[fd]:
-                    raw_line, buffers[fd] = buffers[fd].split(b"\n", 1)
-                    text = raw_line.decode("utf-8", errors="replace").rstrip("\r")
-                    if fd == r_fd:
-                        upd = parse_apt_status_line(text)
-                        if upd and progress:
-                            progress(upd)
-                    else:
-                        lines.append(text)
-                        if log:
-                            log(text)
+                lines.append(text)
+                if log:
+                    log(text)
 
-        rc = proc.wait()
-        return rc, lines, cancelled
+        proc.stdout.close()
+        return proc.wait(), lines, cancelled
     except (OSError, subprocess.SubprocessError) as exc:
         msg = f"Command error: {exc}"
         lines.append(msg)
         if log:
             log(msg)
         return 1, lines, cancelled
-    finally:
-        if r_fd >= 0:
-            try:
-                os.close(r_fd)
-            except OSError:
-                pass
-        if w_fd >= 0:
-            try:
-                os.close(w_fd)
-            except OSError:
-                pass
+
+
+def crashed_summary(selections: Mapping[str, BatchAction], exc: BaseException) -> TransactionSummary:
+    """A summary for a batch whose worker raised, so the UI never waits for one that won't come."""
+    msg = f"Internal error: {type(exc).__name__}: {exc}"
+    return TransactionSummary(
+        outcomes=[PackageOpOutcome(n, a, False, msg) for n, a in sorted(selections.items())], log_lines=[f"E: {msg}"]
+    )
 
 
 def _extract_error_summary(lines: Sequence[str], rc: int) -> str:
@@ -214,9 +235,11 @@ def _build_apt_cmd(action: BatchAction, targets: Sequence[str], dry_run: bool = 
     prefix = [] if dry_run else privilege_prefix()
     base = [
         *prefix,
+        *([] if dry_run else ["env", *APT_ENV]),
         "apt-get",
         "-y",
-        "-o=DPkg::Lock::Timeout=30",
+        "-o=DPkg::Lock::Timeout=120",
+        "-o=Dpkg::Use-Pty=0",
         "-o=Dpkg::Options::=--force-confdef",
         "-o=Dpkg::Options::=--force-confold",
     ]
@@ -244,8 +267,43 @@ def execute_batch(
     cancel_event: Optional[threading.Event] = None,
     journal_path: Optional[Path] = None,
     cmd_runner: CommandRunner = default_command_runner,
+    allowed_removals: Optional[set[str]] = None,
 ) -> TransactionSummary:
-    """Execute batch installs, upgrades, and removals with lock check, progress, cancel, auto-clean, and fallback."""
+    """Run a batch. Nothing is removed beyond the selected removals and `allowed_removals`."""
+    if dry_run:
+        return _execute_batch(
+            selections, packages_by_name, source_mode, dry_run, auto_clean, log, progress,
+            cancel_event, journal_path, cmd_runner, allowed_removals,
+        )
+    with batch_lock(journal_path) as idle:
+        if not idle:
+            summary = TransactionSummary()
+            msg = "Another cz-batch-store batch is running"
+            summary.log_lines.append(f"E: {msg}")
+            if log:
+                log(f"E: {msg}")
+            summary.outcomes = [PackageOpOutcome(n, a, False, msg) for n, a in sorted(selections.items())]
+            return summary
+        with SudoKeepAlive():
+            return _execute_batch(
+                selections, packages_by_name, source_mode, dry_run, auto_clean, log, progress,
+                cancel_event, journal_path, cmd_runner, allowed_removals,
+            )
+
+
+def _execute_batch(
+    selections: Mapping[str, BatchAction],
+    packages_by_name: Optional[Mapping[str, StorePackage]],
+    source_mode: SourceMode,
+    dry_run: bool,
+    auto_clean: bool,
+    log: Optional[LogCallback],
+    progress: Optional[ProgressCallback],
+    cancel_event: Optional[threading.Event],
+    journal_path: Optional[Path],
+    cmd_runner: CommandRunner,
+    allowed_removals: Optional[set[str]],
+) -> TransactionSummary:
     summary = TransactionSummary()
 
     def _emit(msg: str) -> None:
@@ -262,7 +320,25 @@ def execute_batch(
             return
         _emit("Running dpkg --configure -a recovery...")
         _prog(95.0, "Repairing dpkg state...")
-        cmd_runner([*privilege_prefix(), "dpkg", "--configure", "-a"], _emit, None, None)
+        cmd_runner([*privilege_prefix(), "env", *APT_ENV, "dpkg", "--configure", "-a"], _emit, None, None)
+
+    removable = {n for n, a in selections.items() if a == BatchAction.REMOVE} | set(allowed_removals or ())
+
+    def _run_guarded(action: BatchAction, targets: Sequence[str]) -> tuple[int, List[str], bool]:
+        """Simulate first, and refuse a command that would remove anything not approved."""
+        cmd = _build_apt_cmd(action, targets, dry_run=dry_run)
+        if not dry_run:
+            rc, lines, stopped = cmd_runner(_build_apt_cmd(action, targets, dry_run=True), None, None, cancel_event)
+            if stopped or rc != 0:
+                for line in lines:
+                    _emit(line)
+                return rc, lines, stopped
+            extra = sorted({ln.split()[1] for ln in lines if ln.startswith(("Remv ", "Purg "))} - removable)
+            if extra:
+                msg = f"E: Refused, would also remove: {', '.join(extra)}"
+                _emit(msg)
+                return 100, [msg], False
+        return cmd_runner(cmd, _emit, progress, cancel_event)
 
     # Pre-check APT lock so concurrent Store/unattended-upgrades don't trigger false fallback
     if not dry_run and cmd_runner is default_command_runner:
@@ -278,12 +354,12 @@ def execute_batch(
     downloaded_debs: dict[str, Path] = {}
     journal_written = False
 
+    if not dry_run and cmd_runner is default_command_runner and get_half_configured():
+        _repair_dpkg()
+
     if not dry_run and selections:
         try:
-            if journal_path is not None:
-                write_pending_journal(selections, packages_by_name, journal_path=journal_path)
-            else:
-                write_pending_journal(selections, packages_by_name)
+            write_pending_journal(selections, packages_by_name, journal_path=journal_path)
             journal_written = True
         except OSError:
             pass
@@ -303,6 +379,8 @@ def execute_batch(
                     if cancel_event is not None and cancel_event.is_set():
                         summary.cancelled = True
                         _emit("Cancelled during download.")
+                        if journal_written:
+                            finish_pending_journal(list(selections), journal_path)
                         return summary
                     _prog((idx - 1) / len(need_dl) * 35.0, f"Downloading {name} ({idx}/{len(need_dl)})", name)
                     deb_path, msg = download_package_deb(packages_by_name[name], temp_deb_dir, log=_emit)
@@ -333,8 +411,7 @@ def execute_batch(
             targets = [str(downloaded_debs[p]) if p in downloaded_debs else p for p in pkgs]
             _emit(f"=== Batch {label} ({len(pkgs)}): {', '.join(pkgs)} ===")
             _prog(5.0, f"Batch {label} ({len(pkgs)} apps)")
-            cmd = _build_apt_cmd(action, targets, dry_run=dry_run)
-            rc, out_lines, was_cancelled = cmd_runner(cmd, _emit, progress, cancel_event)
+            rc, out_lines, was_cancelled = _run_guarded(action, targets)
 
             if was_cancelled:
                 summary.cancelled = True
@@ -375,8 +452,7 @@ def execute_batch(
                 target = str(downloaded_debs[pkg]) if pkg in downloaded_debs else pkg
                 _emit(f"--- [{idx}/{len(pkgs)}] {label} {pkg} ---")
                 _prog((idx - 1) / len(pkgs) * 100.0, f"[{idx}/{len(pkgs)}] {label} {pkg}", pkg)
-                single_cmd = _build_apt_cmd(action, [target], dry_run=dry_run)
-                s_rc, s_lines, s_cancelled = cmd_runner(single_cmd, _emit, progress, cancel_event)
+                s_rc, s_lines, s_cancelled = _run_guarded(action, [target])
                 if s_cancelled:
                     summary.cancelled = True
                     _repair_dpkg()
@@ -403,12 +479,10 @@ def execute_batch(
             summary.cleaned_cache = c_rc == 0
 
         _prog(100.0, "Done" if not summary.cancelled else "Cancelled")
+        # Only reached when every outcome was reported; a crash keeps the journal.
+        if journal_written:
+            finish_pending_journal(list(selections), journal_path)
         return summary
     finally:
-        if journal_written:
-            if journal_path is not None:
-                clear_pending_journal(journal_path)
-            else:
-                clear_pending_journal()
         if temp_deb_dir is not None:
             shutil.rmtree(temp_deb_dir, ignore_errors=True)

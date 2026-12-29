@@ -1,12 +1,13 @@
-"""Unit and integration tests for cz-batch-store v2.1.0."""
+"""Unit and integration tests for cz-batch-store v2.2."""
 
 from __future__ import annotations
 
-import fcntl
 import gzip
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -14,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from cz_batch_store.cli import main as cli_main
-from cz_batch_store.disk import estimate_batch_disk_check, format_bytes, parse_apt_simulate_output
+from cz_batch_store.disk import AptProbe, estimate_batch_disk_check, format_bytes
 from cz_batch_store.dpkg_state import annotate_package_states, compare_versions
 from cz_batch_store.fbui import FramebufferStoreApp, apply_shift
 from cz_batch_store.models import BatchAction, PackageState, StorePackage
@@ -95,28 +96,11 @@ class TestRepoIsolationAndParsing(unittest.TestCase):
 
 
 class TestDiskSpaceAndAptSimulate(unittest.TestCase):
-    def test_parse_apt_simulate_additional_and_freed(self) -> None:
-        sim_install = (
-            "Need to get 12.5 MB of archives.\n"
-            "After this operation, 48.2 MB of additional disk space will be used.\n"
-        )
-        parsed = parse_apt_simulate_output(sim_install)
-        self.assertIsNotNone(parsed)
-        assert parsed is not None
-        self.assertAlmostEqual(parsed[0], 48_200_000, delta=1000)
-        self.assertAlmostEqual(parsed[1], 12_500_000, delta=1000)
-
-        sim_remove = "After this operation, 15.0 MB disk space will be freed.\n"
-        parsed_rem = parse_apt_simulate_output(sim_remove)
-        self.assertIsNotNone(parsed_rem)
-        assert parsed_rem is not None
-        self.assertEqual(parsed_rem[0], -15_000_000)
-
     def test_low_disk_warning_with_simulated_deps(self) -> None:
         pkg = StorePackage(name="cz-big", version="1.0", installed_size_kb=100)
         with (
             mock.patch("cz_batch_store.disk.get_disk_usage", return_value=(16 * 1024**3, 600 * 1024**2)),
-            mock.patch("cz_batch_store.disk.probe_apt_disk_delta", return_value=(120 * 1024**2, 30 * 1024**2)),
+            mock.patch("cz_batch_store.disk.probe_apt_disk_delta", return_value=AptProbe(120 * 1024**2, 30 * 1024**2)),
         ):
             res = estimate_batch_disk_check({"cz-big": BatchAction.INSTALL}, {"cz-big": pkg}, use_apt_simulate=True)
             self.assertTrue(res.apt_simulated)
@@ -136,6 +120,7 @@ class TestRegistryAndProfiles(unittest.TestCase):
                     "package": "cz-radio",
                     "version": "1.3.0",
                     "category": "Radio",
+                    "review_status": "approved",
                     "description": "SDR scanner\nFull details",
                     "download": {
                         "url": "https://example.com/cz-radio_1.3.0_arm64.deb",
@@ -184,9 +169,11 @@ class TestBatchRunnerLockProgressCancelAndClean(unittest.TestCase):
             self.assertTrue(ok)
 
             # Hold lock and verify timeout + cancel
-            fd = os.open(str(lock_file), os.O_RDWR)
+            # Another process, holding it the way dpkg does (fcntl record lock).
+            code = "import fcntl,sys,time\nf=open(sys.argv[1],'r+')\nfcntl.lockf(f,fcntl.LOCK_EX)\nprint(1,flush=True)\ntime.sleep(30)"
+            holder = subprocess.Popen([sys.executable, "-c", code, str(lock_file)], stdout=subprocess.PIPE)
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                holder.stdout.readline()
                 self.assertEqual(is_apt_lock_held([lock_file]), lock_file)
                 cancel = threading.Event()
                 cancel.set()
@@ -194,8 +181,9 @@ class TestBatchRunnerLockProgressCancelAndClean(unittest.TestCase):
                 self.assertFalse(ok2)
                 self.assertIn("Cancelled", msg2)
             finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-                os.close(fd)
+                holder.kill()
+                holder.wait()
+                holder.stdout.close()
 
     def test_parse_apt_status_line(self) -> None:
         upd = parse_apt_status_line("pmstatus:cz-wifi:42.50:Unpacking cz-wifi (arm64)")
@@ -333,11 +321,12 @@ class TestOfficialStoreAlignmentV22(unittest.TestCase):
             # Partial power loss: cz-a installed, cz-b still at 1.5.0
             rep = reconcile_pending_journal(
                 installed_map={"cz-a": ("1.0.0", 100), "cz-b": ("1.5.0", 200)},
+                half_configured=[],
                 journal_path=jpath,
             )
             self.assertTrue(rep.had_pending)
-            self.assertTrue(rep.cleared)
-            self.assertFalse(jpath.exists())
+            self.assertFalse(rep.cleared)
+            self.assertTrue(jpath.exists())
             self.assertEqual(rep.completed_pkgs, ["cz-a"])
             self.assertEqual(rep.remaining_actions, {"cz-b": BatchAction.UPGRADE})
 
@@ -386,7 +375,7 @@ class TestOfficialStoreAlignmentV22(unittest.TestCase):
         self.assertTrue(manifest.is_file())
         data = json.loads(manifest.read_text(encoding="utf-8"))
         self.assertEqual(data["package_name"], "cz-batch-store")
-        self.assertEqual(data["version"], "2.2.0")
+        self.assertEqual(data["version"], "2.2.1")
         self.assertIn("store", data)
 
 

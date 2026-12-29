@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 APP_ID = "cz-batch-store"
@@ -17,8 +19,8 @@ REPO_COMPONENT = "main"
 REPO_SOURCE_LINE = f"deb [trusted=yes] {REPO_URL} {REPO_DIST} {REPO_COMPONENT}"
 REPO_SOURCE_FILE = Path("/etc/apt/sources.list.d/cardputerzero.list")
 
-# Official Store JSON registries (global GitHub Releases + CN Aliyun OSS)
-REGISTRY_GLOBAL_URL = "https://cardputerzero.github.io/generated/registry.json"
+# Official Store JSON registries (global cardputer.cc + CN Aliyun OSS)
+REGISTRY_GLOBAL_URL = "https://cardputer.cc/generated/registry.json"
 REGISTRY_CN_URL = "https://cardputer-zero-repo.oss-cn-shenzhen.aliyuncs.com/packages/cn/registry.json"
 
 # APT list prefix matching the Aliyun OSS mirror in /var/lib/apt/lists/
@@ -38,6 +40,17 @@ CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / APP
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / APP_ID
 DEFAULT_EXPORT_PATH = CONFIG_DIR / "installed-apps.txt"
 PENDING_JOURNAL_PATH = STATE_DIR / "pending.json"
+
+# Debian package name rules. Names from the network reach file paths and apt's argv.
+PACKAGE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9+.-]+")
+
+# Passed through `env`, because sudo drops the caller's environment.
+APT_ENV = (
+    "DEBIAN_FRONTEND=noninteractive",
+    "APT_LISTCHANGES_FRONTEND=none",
+    "NEEDRESTART_MODE=a",
+    "LC_ALL=C",
+)
 
 # Disk space safety floor (512 MiB in bytes)
 MIN_FREE_BYTES_AFTER_INSTALL = 512 * 1024 * 1024
@@ -105,10 +118,28 @@ def authenticate_sudo_password(password: str) -> bool:
         return False
 
 
+def ensure_sudo() -> bool:
+    """Ask for the sudo password up front; later calls use `sudo -n` and never prompt."""
+    if has_passwordless_sudo():
+        return True
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return subprocess.run(["sudo", "-v"], check=False).returncode == 0
+    except OSError:
+        return False
+
+
 def privilege_prefix() -> list[str]:
-    """Return ['sudo'] when not root, or [] when already root."""
+    """Return ['sudo', '-n'] when not root, or [] when already root.
+
+    `-n` makes an expired ticket an error instead of a password prompt nobody can see.
+    """
     if is_root():
         return []
+    if shutil.which("sudo"):
+        return ["sudo", "-n"]
+    return []
     if shutil.which("sudo"):
         return ["sudo"]
     return []

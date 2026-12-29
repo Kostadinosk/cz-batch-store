@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PKG_NAME="cz-batch-store"
-VERSION="2.2.0"
+VERSION="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "${PROJECT_DIR}/cz_batch_store/__init__.py")"
 ARCH="arm64"
 OUT_DIR="${1:-${PROJECT_DIR}/dist}"
 STAGE_DIR="$(mktemp -d)"
@@ -88,7 +88,7 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: Cardputer Zero Community <dev@cardputerzero.org>
 Installed-Size: ${INSTALLED_SIZE}
-Depends: python3 (>= 3.9), apt, dpkg
+Depends: python3 (>= 3.9), apt, dpkg, sudo
 Description: Cardputer Zero Bulk Store Installer
  Lightweight, zero-dependency TUI, native 320x170 framebuffer UI, and CLI
  for the M5Stack Cardputer Zero to batch-install, batch-upgrade, and

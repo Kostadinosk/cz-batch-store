@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import curses
+import signal
 import subprocess
 import threading
 import time
@@ -28,9 +29,9 @@ from .models import (
 )
 from .profiles import export_installed_store_apps, plan_import_selections
 from .journal import reconcile_pending_journal
-from .registry import load_cached_registry, resolve_share_codes, sync_registry
+from .registry import annotate_share_codes, load_cached_registry, resolve_share_codes, sync_registry, sync_share_codes
 from .repo import load_demo_packages, load_store_packages, sync_store_repo
-from .runner import execute_batch
+from .runner import crashed_summary, execute_batch
 
 FILTERS = ("ALL", "AVAIL", "UPG", "INST", "QUEUE")
 SOURCES = (SourceMode.APT, SourceMode.REGISTRY_GLOBAL, SourceMode.REGISTRY_CN)
@@ -152,7 +153,9 @@ class BatchStoreTUI:
             }
             self.packages = annotate_package_states(pkgs, installed_map=fake_installed)
         elif self.source_mode == SourceMode.APT:
-            self.packages = annotate_package_states(load_store_packages())
+            packages = load_store_packages()
+            annotate_share_codes(packages)
+            self.packages = annotate_package_states(packages)
         else:
             self.packages = annotate_package_states(load_cached_registry(self.source_mode))
 
@@ -454,6 +457,8 @@ class BatchStoreTUI:
 
         if self.source_mode == SourceMode.APT:
             ok, msg = sync_store_repo(log=_render_log)
+            if ok:
+                sync_share_codes()
         else:
             ok, msg = sync_registry(self.source_mode, log=_render_log)
         self.reload_catalog()
@@ -467,7 +472,7 @@ class BatchStoreTUI:
         disk_check = estimate_batch_disk_check(
             self.selections,
             self.packages_by_name,
-            use_apt_simulate=(not self.demo_mode and self.source_mode == SourceMode.APT),
+            use_apt_simulate=not self.demo_mode,
         )
         n_inst = sum(1 for a in self.selections.values() if a == BatchAction.INSTALL)
         n_upg = sum(1 for a in self.selections.values() if a == BatchAction.UPGRADE)
@@ -497,8 +502,15 @@ class BatchStoreTUI:
                 _safe_addstr(stdscr, row, 0, f"WARNING: Projected free space < {warn_mb} MB!", curses.color_pair(4) | curses.A_BOLD)
                 row += 1
 
+            if disk_check.apt_error:
+                _safe_addstr(stdscr, row, 0, _truncate(f"APT: {disk_check.apt_error}", max_x), curses.color_pair(4))
+                row += 1
+            if disk_check.extra_removals:
+                _safe_addstr(stdscr, row, 0, f"ALSO REMOVES {len(disk_check.extra_removals)} (listed first):", curses.color_pair(4) | curses.A_BOLD)
+                row += 1
+
             avail_rows = max(0, max_y - row - 1)
-            items = sorted(self.selections.items())
+            items = [(n, BatchAction.REMOVE) for n in disk_check.extra_removals] + sorted(self.selections.items())
             for i in range(min(avail_rows, len(items))):
                 name, act = items[i]
                 _safe_addstr(stdscr, row + i, 0, _truncate(f" {_action_marker(act)} {name}", max_x))
@@ -567,10 +579,18 @@ class BatchStoreTUI:
                     log=_on_log,
                     progress=_on_prog,
                     cancel_event=cancel_event,
+                    allowed_removals=set(disk_check.extra_removals),
                 )
             result_box.append(res)
 
-        t = threading.Thread(target=_worker, daemon=True)
+        def _safe_worker() -> None:
+            try:
+                _worker()
+            except Exception as exc:  # noqa: BLE001 - always report something
+                result_box.append(crashed_summary(self.selections, exc))
+
+        previous_sigint = signal.signal(signal.SIGINT, lambda *_: cancel_event.set())
+        t = threading.Thread(target=_safe_worker, daemon=True)
         t.start()
         stdscr.nodelay(True)
         try:
@@ -586,7 +606,7 @@ class BatchStoreTUI:
                 body_h = max(0, max_y - 4)
                 for i, txt in enumerate(tail[-body_h:] if body_h else []):
                     _safe_addstr(stdscr, 3 + i, 0, _truncate(txt, max_x), curses.A_DIM)
-                foot = "Cancelling + running dpkg recovery..." if cancel_event.is_set() else "Esc/Ctrl+C:Cancel safely"
+                foot = "Stopping after the current step..." if cancel_event.is_set() else "Esc/Ctrl+C:Cancel (never interrupts dpkg)"
                 _safe_addstr(stdscr, max_y - 1, 0, _truncate(foot, max_x - 1), curses.color_pair(3 if cancel_event.is_set() else 1))
                 stdscr.refresh()
 
@@ -597,6 +617,7 @@ class BatchStoreTUI:
         finally:
             stdscr.nodelay(False)
             t.join()
+            signal.signal(signal.SIGINT, previous_sigint)
 
         if result_box:
             self._show_summary(stdscr, result_box[0])

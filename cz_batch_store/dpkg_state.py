@@ -45,6 +45,25 @@ def get_installed_packages() -> Dict[str, Tuple[str, int]]:
     return installed
 
 
+def get_half_configured() -> list[str]:
+    """Packages a crash or power cut left unpacked but not configured."""
+    if not shutil.which("dpkg-query"):
+        return []
+    try:
+        proc = subprocess.run(
+            ["dpkg-query", "-W", "-f=${Package}\t${Status}\n"], capture_output=True, text=True, timeout=15, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    broken = ("half-installed", "half-configured", "unpacked", "triggers-awaited", "triggers-pending")
+    out = []
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[1].split()[-1:] and parts[1].split()[-1] in broken:
+            out.append(parts[0])
+    return out
+
+
 def _split_debian_version(ver: str) -> Tuple[int, str, str]:
     epoch = 0
     rest = ver.strip()

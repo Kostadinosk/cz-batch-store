@@ -44,6 +44,7 @@ class StorePackage:
     depends: str = ""
     download_url: str = ""
     md5: str = ""
+    sha256: str = ""
     icon_url: str = ""
     share_code: str = ""
     app_uuid: str = ""
@@ -64,8 +65,10 @@ class StorePackage:
 
     @property
     def estimated_install_bytes(self) -> int:
-        """Estimated disk space required on rootfs in bytes."""
-        return max(0, self.installed_size_kb) * 1024
+        """Estimated disk space required on rootfs in bytes (3x the download when not published)."""
+        if self.installed_size_kb > 0:
+            return self.installed_size_kb * 1024
+        return 3 * max(0, self.download_size_bytes)
 
     @property
     def estimated_remove_bytes(self) -> int:
@@ -92,6 +95,8 @@ class DiskCheckResult:
     min_free_threshold_bytes: int = 512 * 1024 * 1024
     low_space_warning: bool = False
     apt_simulated: bool = False
+    extra_removals: list[str] = field(default_factory=list)  # removed by apt, not selected
+    apt_error: str = ""
 
 
 @dataclass

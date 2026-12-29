@@ -41,9 +41,9 @@ from .dpkg_state import annotate_package_states
 from .models import BatchAction, PackageState, ProgressUpdate, SourceMode, StorePackage, TransactionSummary
 from .profiles import export_installed_store_apps, plan_import_selections
 from .journal import reconcile_pending_journal
-from .registry import load_cached_registry, resolve_share_codes, sync_registry
+from .registry import annotate_share_codes, load_cached_registry, resolve_share_codes, sync_registry, sync_share_codes
 from .repo import load_demo_packages, load_store_packages, sync_store_repo
-from .runner import execute_batch
+from .runner import crashed_summary, execute_batch
 
 # Compact 5x8 ASCII bitmap font (32..126) with clean 1px descenders for g, j, p, q, y, ',', ';'
 _FONT_5X8: Dict[str, Tuple[int, ...]] = {
@@ -400,6 +400,8 @@ class FramebufferStoreApp:
         self._state_lock = threading.Lock()
         self._worker_thread: Optional[threading.Thread] = None
         self.shift_held = False
+        self._dirty = True
+        self.confirm_check = None  # apt's plan for the batch on the confirm screen
         self.reload_catalog()
         if not self.demo_mode:
             rec = reconcile_pending_journal()
@@ -419,7 +421,9 @@ class FramebufferStoreApp:
             }
             self.packages = annotate_package_states(pkgs, installed_map=fake_inst)
         elif self.source_mode == SourceMode.APT:
-            self.packages = annotate_package_states(load_store_packages())
+            packages = load_store_packages()
+            annotate_share_codes(packages)
+            self.packages = annotate_package_states(packages)
         else:
             self.packages = annotate_package_states(load_cached_registry(self.source_mode))
 
@@ -516,7 +520,7 @@ class FramebufferStoreApp:
             c.fill_rect(10, 76, fill_w, 12, COL_YELLOW if cancelling else COL_GREEN)
             c.draw_text(142, 98, f"{int(prog.percent):3d}%", COL_TEXT)
             c.fill_rect(0, 154, FB_WIDTH, 16, COL_BAR)
-            foot = "Cancelling + running dpkg recovery..." if cancelling else "ESC:Cancel safely (auto dpkg recovery)"
+            foot = "Stopping after the current step..." if cancelling else "ESC:Cancel (never interrupts dpkg)"
             c.draw_text(4, 158, foot, COL_YELLOW, max_chars=52)
             return c
 
@@ -542,9 +546,7 @@ class FramebufferStoreApp:
             return c
 
         if self.mode == "CONFIRM":
-            sim_disk = estimate_batch_disk_check(
-                self.selections, self.packages_by_name, use_apt_simulate=(not self.demo_mode and self.source_mode == SourceMode.APT)
-            )
+            sim_disk = self._plan()
             n_i = sum(1 for a in self.selections.values() if a == BatchAction.INSTALL)
             n_u = sum(1 for a in self.selections.values() if a == BatchAction.UPGRADE)
             n_r = sum(1 for a in self.selections.values() if a == BatchAction.REMOVE)
@@ -562,7 +564,14 @@ class FramebufferStoreApp:
                 c.draw_text(8, y, f"WARN: Free space < {warn_mb}MB!", COL_RED)
                 y += 14
 
-            items = sorted(self.selections.items())
+            if sim_disk.apt_error:
+                c.draw_text(8, y, f"APT: {sim_disk.apt_error}", COL_RED, max_chars=50)
+                y += 14
+            if sim_disk.extra_removals:
+                c.draw_text(8, y, f"ALSO REMOVES {len(sim_disk.extra_removals)} (listed first):", COL_RED, max_chars=50)
+                y += 14
+
+            items = [(n, BatchAction.REMOVE) for n in sim_disk.extra_removals] + sorted(self.selections.items())
             max_rows = max(1, (150 - y) // 13)
             self.modal_scroll = max(0, min(self.modal_scroll, max(0, len(items) - max_rows)))
             for name, act in items[self.modal_scroll : self.modal_scroll + max_rows]:
@@ -710,6 +719,19 @@ class FramebufferStoreApp:
                 fb_mmap.seek(dst_off)
                 fb_mmap.write(raw[y * row_bytes : (y + 1) * row_bytes])
 
+    def _plan(self):
+        """Simulating is slow, so do it once per visit to the confirm screen."""
+        if self.confirm_check is None:
+            self.confirm_check = estimate_batch_disk_check(
+                self.selections, self.packages_by_name, use_apt_simulate=not self.demo_mode
+            )
+        return self.confirm_check
+
+    def take_redraw(self) -> bool:
+        """True once after anything on screen may have changed."""
+        dirty, self._dirty = self._dirty, False
+        return dirty
+
     def _needs_sudo_auth(self) -> bool:
         return not (self.demo_mode or self.dry_run or is_root() or has_passwordless_sudo())
 
@@ -724,15 +746,27 @@ class FramebufferStoreApp:
                 time.sleep(0.1)
                 msg = "Demo catalog ready"
             elif self.source_mode == SourceMode.APT:
-                _, msg = sync_store_repo()
+                ok, msg = sync_store_repo()
+                if ok:
+                    sync_share_codes()
             else:
                 _, msg = sync_registry(self.source_mode)
             with self._state_lock:
                 self.reload_catalog()
                 self.status_msg = msg[:21]
                 self.mode = "LIST"
+                self._dirty = True
 
-        self._worker_thread = threading.Thread(target=_worker, daemon=True)
+        def _safe_worker() -> None:
+            try:
+                _worker()
+            except Exception as exc:  # noqa: BLE001 - must leave the progress page
+                with self._state_lock:
+                    self.status_msg = f"Sync err: {exc}"[:21]
+                    self.mode = "LIST"
+                    self._dirty = True
+
+        self._worker_thread = threading.Thread(target=_safe_worker, daemon=True)
         self._worker_thread.start()
 
     def _start_batch_worker(self) -> None:
@@ -744,6 +778,21 @@ class FramebufferStoreApp:
         def _on_prog(upd: ProgressUpdate) -> None:
             with self._state_lock:
                 self.progress = upd
+                self._dirty = True
+
+        allowed = set(self.confirm_check.extra_removals) if self.confirm_check else set()
+
+        def _finish(summary: TransactionSummary) -> None:
+            with self._state_lock:
+                self.last_summary = summary
+                self.selections.clear()
+                self.confirm_check = None
+                try:
+                    self.reload_catalog()
+                finally:
+                    self.modal_scroll = 0
+                    self.mode = "SUMMARY"
+                    self._dirty = True
 
         def _worker() -> None:
             if self.demo_mode:
@@ -775,19 +824,22 @@ class FramebufferStoreApp:
                     auto_clean=self.auto_clean,
                     progress=_on_prog,
                     cancel_event=self.cancel_event,
+                    allowed_removals=allowed,
                 )
-            with self._state_lock:
-                self.last_summary = summary
-                self.selections.clear()
-                self.reload_catalog()
-                self.modal_scroll = 0
-                self.mode = "SUMMARY"
+            _finish(summary)
 
-        self._worker_thread = threading.Thread(target=_worker, daemon=True)
+        def _safe_worker() -> None:
+            try:
+                _worker()
+            except Exception as exc:  # noqa: BLE001 - must leave the progress page
+                _finish(crashed_summary(self.selections, exc))
+
+        self._worker_thread = threading.Thread(target=_safe_worker, daemon=True)
         self._worker_thread.start()
 
     def handle_key(self, key: str) -> bool:
         """Process a logical key name. Returns True if app should exit."""
+        self._dirty = True
         if self.mode == "PROGRESS":
             if key == "ESC":
                 self.cancel_event.set()
@@ -974,6 +1026,7 @@ class FramebufferStoreApp:
                 self._start_sync_worker()
         elif key == "x" and self.selections:
             self.modal_scroll = 0
+            self.confirm_check = None
             self.mode = "CONFIRM"
         elif key == "4":
             if self.search_query:
@@ -1018,8 +1071,9 @@ class FramebufferStoreApp:
             fb_mm = mmap.mmap(fb_fd, fb_size, mmap.MAP_SHARED, mmap.PROT_WRITE | mmap.PROT_READ)
             try:
                 while True:
-                    self.render()
-                    self._flush_to_fb(fb_mm, fb_info)
+                    if self.take_redraw():
+                        self.render()
+                        self._flush_to_fb(fb_mm, fb_info)
                     ready, _, _ = select.select([kbd_fd], [], [], 0.1)
                     if not ready:
                         continue

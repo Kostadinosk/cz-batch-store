@@ -11,15 +11,17 @@ Mirrors the official CardputerZero/Store resilience pattern:
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
-from .config import PENDING_JOURNAL_PATH
-from .dpkg_state import compare_versions, get_installed_packages
+from . import config
+from .dpkg_state import compare_versions, get_half_configured, get_installed_packages
 from .models import BatchAction, StorePackage
 
 
@@ -32,7 +34,56 @@ class ReconciliationReport:
     completed_pkgs: List[str] = field(default_factory=list)
     unchanged_pkgs: List[str] = field(default_factory=list)
     remaining_actions: Dict[str, BatchAction] = field(default_factory=dict)
+    half_configured: List[str] = field(default_factory=list)
     summary_message: str = ""
+
+
+_held: set[Path] = set()
+
+
+@contextlib.contextmanager
+def batch_lock(journal_path: Optional[Path] = None) -> Iterator[bool]:
+    """Yield True if no other cz-batch-store is running a batch."""
+    path = (journal_path or config.PENDING_JOURNAL_PATH).with_suffix(".lock")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fh = path.open("a")
+    except OSError:
+        yield True
+        return
+    with fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+
+
+def _read_entries(path: Path) -> List[dict]:
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8", errors="replace")).get("entries", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [e for e in entries if isinstance(e, dict) and e.get("package")] if isinstance(entries, list) else []
+
+
+def _write_entries(path: Path, entries: List[dict]) -> None:
+    if not entries:
+        clear_pending_journal(path)
+        return
+    payload = {"schema_version": 1, "started_at": datetime.now(timezone.utc).isoformat(), "entries": entries}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def finish_pending_journal(done: Sequence[str], journal_path: Optional[Path] = None) -> None:
+    """Drop the entries for packages whose outcome has been reported."""
+    path = journal_path or config.PENDING_JOURNAL_PATH
+    if path.is_file():
+        _write_entries(path, [e for e in _read_entries(path) if e["package"] not in done])
 
 
 def write_pending_journal(
@@ -40,12 +91,13 @@ def write_pending_journal(
     packages_by_name: Optional[Mapping[str, StorePackage]] = None,
     *,
     installed_map: Optional[Mapping[str, Tuple[str, int]]] = None,
-    journal_path: Path = PENDING_JOURNAL_PATH,
+    journal_path: Optional[Path] = None,
 ) -> Path:
     """Atomically write pending transaction journal prior to privileged APT execution."""
     if installed_map is None:
         installed_map = get_installed_packages()
 
+    journal_path = journal_path or config.PENDING_JOURNAL_PATH
     entries = []
     for name, action in sorted(selections.items()):
         before_ver = installed_map[name][0] if name in installed_map else None
@@ -59,22 +111,16 @@ def write_pending_journal(
             }
         )
 
-    payload = {
-        "schema_version": 1,
-        "started_at": datetime.now(timezone.utc).isoformat(),
-        "entries": entries,
-    }
-    journal_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = journal_path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.replace(tmp_path, journal_path)
+    # Keep whatever an earlier interrupted batch still owes.
+    earlier = [e for e in _read_entries(journal_path) if e["package"] not in selections] if journal_path.is_file() else []
+    _write_entries(journal_path, earlier + entries)
     return journal_path
 
 
-def clear_pending_journal(journal_path: Path = PENDING_JOURNAL_PATH) -> None:
+def clear_pending_journal(journal_path: Optional[Path] = None) -> None:
     """Remove pending transaction journal once transaction is finalized."""
     try:
-        journal_path.unlink(missing_ok=True)
+        (journal_path or config.PENDING_JOURNAL_PATH).unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -82,9 +128,24 @@ def clear_pending_journal(journal_path: Path = PENDING_JOURNAL_PATH) -> None:
 def reconcile_pending_journal(
     *,
     installed_map: Optional[Mapping[str, Tuple[str, int]]] = None,
-    journal_path: Path = PENDING_JOURNAL_PATH,
+    half_configured: Optional[Sequence[str]] = None,
+    journal_path: Optional[Path] = None,
 ) -> ReconciliationReport:
-    """Inspect any leftover pending.json and reconcile against live dpkg installed state."""
+    """Compare a leftover pending.json with dpkg. Unfinished actions stay recorded."""
+    journal_path = journal_path or config.PENDING_JOURNAL_PATH
+    if not journal_path.is_file():
+        return ReconciliationReport()
+    with batch_lock(journal_path) as idle:
+        if not idle:  # That batch is still running; the journal is its own.
+            return ReconciliationReport()
+        return _reconcile(journal_path, installed_map, half_configured)
+
+
+def _reconcile(
+    journal_path: Path,
+    installed_map: Optional[Mapping[str, Tuple[str, int]]],
+    half_configured: Optional[Sequence[str]],
+) -> ReconciliationReport:
     report = ReconciliationReport()
     if not journal_path.is_file():
         return report
@@ -105,6 +166,9 @@ def reconcile_pending_journal(
 
     if installed_map is None:
         installed_map = get_installed_packages()
+    if half_configured is None:
+        half_configured = get_half_configured()
+    report.half_configured = sorted(half_configured)
 
     for item in entries:
         if not isinstance(item, dict):
@@ -140,22 +204,15 @@ def reconcile_pending_journal(
                 report.unchanged_pkgs.append(pkg)
                 report.remaining_actions[pkg] = action
 
-    # Clear journal cleanly when all actions completed OR provably left state unchanged
+    _write_entries(journal_path, [e for e in entries if isinstance(e, dict) and e.get("package") in report.remaining_actions])
     if not report.remaining_actions:
-        clear_pending_journal(journal_path)
         report.cleared = True
         report.summary_message = f"Recovered: {len(report.completed_pkgs)} interrupted app(s) already settled."
-    elif len(report.completed_pkgs) == 0:
-        # Transaction never mutated dpkg state -> clear blocking journal and notify
-        clear_pending_journal(journal_path)
-        report.cleared = True
-        report.summary_message = f"Cleared interrupted batch ({len(report.unchanged_pkgs)} unchanged)."
     else:
-        # Partial completion: keep remaining_actions available for re-queueing and clear stale lock
-        clear_pending_journal(journal_path)
-        report.cleared = True
         report.summary_message = (
-            f"Partial batch recovered: {len(report.completed_pkgs)} done, {len(report.remaining_actions)} re-queued."
+            f"Interrupted batch: {len(report.completed_pkgs)} done, {len(report.remaining_actions)} unfinished."
         )
+    if report.half_configured:
+        report.summary_message += f" Half-configured: {', '.join(report.half_configured)}."
 
     return report
