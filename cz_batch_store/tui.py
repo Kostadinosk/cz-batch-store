@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Kostadinosk
 """Compact, ergonomic 46-key curses TUI sized for the M5Stack Cardputer Zero (320x170)."""
 
 from __future__ import annotations

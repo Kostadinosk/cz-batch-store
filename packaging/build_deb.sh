@@ -61,6 +61,7 @@ chmod 0644 "${STAGE_DIR}/usr/share/APPLaunch/applications/${PKG_NAME}.desktop"
 # Docs
 cp "${PROJECT_DIR}/README.md" "${STAGE_DIR}/usr/share/doc/${PKG_NAME}/README.md"
 chmod 0644 "${STAGE_DIR}/usr/share/doc/${PKG_NAME}/README.md"
+install -m 644 "${PROJECT_DIR}/packaging/copyright" "${STAGE_DIR}/usr/share/doc/${PKG_NAME}/copyright"
 
 # Installed-Size in KiB
 INSTALLED_SIZE="$(du -sk "${STAGE_DIR}/usr" | awk '{print $1}')"

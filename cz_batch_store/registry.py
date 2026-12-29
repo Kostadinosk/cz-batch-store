@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Kostadinosk
 """Official Cardputer Zero registry.json fetcher, review_status guard, share codes, and MD5 downloader."""
 
 from __future__ import annotations

@@ -404,6 +404,15 @@ class Packaging(Sandbox):
         allowed = ("usr/bin/cz-batch-store", "usr/lib/cz-batch-store/", "usr/share/APPLaunch/", "usr/share/doc/")
         self.assertEqual([f for f in files if not f.startswith(allowed)], [])
 
+    def test_package_and_listing_are_gpl(self):
+        out = self.tmp / "root"
+        subprocess.run(["dpkg-deb", "-x", str(self.build()), str(out)], check=True)
+        notice = (out / "usr/share/doc/cz-batch-store/copyright").read_text()
+        self.assertIn("GPL-3.0-or-later", notice)
+        self.assertIn("/usr/share/common-licenses/GPL-3", notice)
+        self.assertIn("GNU GENERAL PUBLIC LICENSE", (ROOT / "LICENSE").read_text())
+        self.assertEqual(json.loads((ROOT / "app-builder.json").read_text())["store"]["license"], "GPL-3.0-or-later")
+
     def test_store_listing_is_complete(self):
         import struct
         store = json.loads((ROOT / "app-builder.json").read_text())["store"]

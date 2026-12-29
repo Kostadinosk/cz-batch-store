@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Kostadinosk
 """Configuration constants, mirror URLs, hardware paths, state paths, and privilege helpers."""
 
 from __future__ import annotations

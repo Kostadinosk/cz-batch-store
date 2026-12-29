@@ -1,4 +1,4 @@
-# Cardputer Zero Bulk Store Installer (`cz-batch-store` v2.2.2)
+# Cardputer Zero Bulk Store Installer (`cz-batch-store` v2.2.3)
 
 A lightweight, zero-external-dependency Python 3 bulk Store manager for the **M5Stack Cardputer Zero** (`arm64` Debian Linux) with both a **native 320×170 direct-framebuffer UI** (`Terminal=false`, compatible with stock APPLaunch and community launchers like `cardputerzero-launcher`) and an **ergonomic `curses` TUI + CLI** for SSH/terminal use.
 
@@ -13,9 +13,9 @@ A lightweight, zero-external-dependency Python 3 bulk Store manager for the **M5
 
 ## Installation on Cardputer Zero
 ```bash
-scp cz-batch-store_2.2.2_arm64.deb user@cardputerzero:~
+scp cz-batch-store_2.2.3_arm64.deb user@cardputerzero:~
 ssh user@cardputerzero
-sudo apt install ./cz-batch-store_2.2.2_arm64.deb
+sudo apt install ./cz-batch-store_2.2.3_arm64.deb
 ```
 
 ## Usage
@@ -66,3 +66,7 @@ The Cardputer Zero APT repository itself is still unsigned (`trusted=yes`), so t
 - **Approved Review-Status Guard**: Filters `registry.json` entries to `review_status == "approved"` by default (override with `--allow-unapproved`).
 - **Batch Share Codes & Store Number Keys**: Press `5` (or run `--share-codes CODE1 CODE2`) to batch-queue CardputerZero Hub share codes; `4` Back, `6` Install, `7` Upgrade, `8` Remove.
 - **AppBuilder Manifest**: Includes `app-builder.json` ready for `czdev publish`.
+
+## Licence
+
+Copyright (C) 2026 Kostadinosk. GPL-3.0-or-later; see [LICENSE](LICENSE).

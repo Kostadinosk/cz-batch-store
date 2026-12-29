@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Kostadinosk
 """Crash-safe 3-stage pending transaction journal and startup reconciliation.
 
 Mirrors the official CardputerZero/Store resilience pattern:
