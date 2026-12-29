@@ -78,7 +78,7 @@ class Adding(Base):
 
 class CommandLine(Base):
     def test_a_repo_that_will_not_sync_is_not_left_behind(self):
-        with mock.patch.object(cli, "ensure_sudo", return_value=True), mock.patch.object(cli, "sync_source", return_value=(False, "bad signature")):
+        with mock.patch.object(cli, "ensure_sudo", return_value=True), mock.patch.object(repo, "sync_source", return_value=(False, "bad signature")):
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(out):
                 code = cli.main(["--add-repo", "lab", "https://apt.example.org/cz", "--unsigned"])
@@ -185,6 +185,112 @@ class Screens(Base):
             new.write_text("{")
             app.handle_key("i")
             self.assertIn("Bad", app.status_msg)
+
+
+class OnDevice(Base):
+    def app(self, sudo=False):
+        app = fbui.FramebufferStoreApp(demo_mode=True)
+        app.demo_mode = False
+        app._needs_sudo_auth = lambda: sudo
+        app.drawn = []
+        real = app.canvas.draw_text
+        app.canvas.draw_text = lambda x, y, text, *a, **k: (app.drawn.append(text), real(x, y, text, *a, **k))
+        for patch in (mock.patch.object(repo, "sync_source", return_value=self.synced), mock.patch.object(fbui, "load_store_packages", return_value=[])):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return app
+
+    synced = (True, "ok")
+
+    def keys(self, app, *keys):
+        for key in keys:
+            app.handle_key(key)
+        if app._worker_thread:
+            app._worker_thread.join(5)
+
+    def type(self, app, text):
+        for ch in text:
+            app.shift_held = ch in ":_" or ch.isupper()
+            self.keys(app, {":": ";", "_": "-", " ": "SPACE"}.get(ch, ch.lower()))
+        app.shift_held = False
+
+    def screen(self, app):
+        app.drawn.clear()
+        app.render()
+        return " ".join(app.drawn)
+
+    def fill(self, app, name="lab", address="apt.example.org/cz"):
+        self.keys(app, "r", "a")
+        self.type(app, name)
+        self.keys(app, "ENTER")
+        self.type(app, address)  # "https://" is already there
+
+    def test_r_opens_the_list_and_every_key_types_in_the_form(self):
+        app = self.app()
+        self.keys(app, "r")
+        self.assertIn("No repositories", self.screen(app))
+        self.keys(app, "a")
+        self.type(app, "a4qjk")
+        self.assertEqual((app.mode, app.repo_form["Name"]), ("REPOADD", "a4qjk"))
+        self.keys(app, "ESC")
+        self.assertEqual(app.mode, "REPOS")
+        self.keys(app, "ESC")
+        self.assertEqual(app.mode, "LIST")
+
+    def test_adding_a_signed_repo(self):
+        key = self.tmp / "k.asc"
+        key.write_text(KEY)
+        app = self.app()
+        self.fill(app)
+        self.keys(app, "ENTER")
+        app.repo_form["Key"] = str(key)
+        self.keys(app, "ENTER", "ENTER", "ENTER")  # key, suite, component
+        self.assertEqual(repos.load_repos(), [self.lab()])
+        self.assertEqual(app.mode, "REPOS")
+        self.assertIn("Added lab", self.screen(app))
+
+    def test_no_key_needs_a_yes_to_unsigned(self):
+        app = self.app()
+        self.fill(app)
+        self.keys(app, "ENTER", "ENTER", "ENTER", "ENTER")
+        self.assertEqual((app.mode, repos.load_repos()), ("REPOUNSIGNED", []))
+        self.assertIn("root", self.screen(app))
+        self.keys(app, "ENTER")  # Enter alone must not accept the risk
+        self.assertEqual(repos.load_repos(), [])
+        self.keys(app, "y")
+        self.assertEqual(repos.load_repos(), [self.lab(key="", trusted=True)])
+
+    def test_a_mistake_keeps_the_form_and_says_why(self):
+        app = self.app()
+        self.fill(app, name="official")
+        self.keys(app, "ENTER", "ENTER", "ENTER", "ENTER")
+        self.assertEqual(app.mode, "REPOADD")
+        self.assertIn("official", self.screen(app))
+
+    def test_a_repo_that_will_not_sync_is_rolled_back(self):
+        self.synced = (False, "bad signature")
+        app = self.app()
+        self.fill(app)
+        self.keys(app, "ENTER", "ENTER", "ENTER", "ENTER", "y")
+        self.assertEqual(repos.load_repos(), [])
+        self.assertIn("bad signature", self.screen(app))
+
+    def test_the_password_is_asked_for_before_anything_changes(self):
+        app = self.app(sudo=True)
+        self.fill(app)
+        self.keys(app, "ENTER", "ENTER", "ENTER", "ENTER", "y")
+        self.assertEqual((app.mode, repos.load_repos()), ("AUTH", []))
+        with mock.patch.object(fbui, "authenticate_sudo_password", return_value=True):
+            self.keys(app, "p", "w", "ENTER")
+        self.assertEqual(len(repos.load_repos()), 1)
+
+    def test_removing_asks_first(self):
+        repos.add_repo(self.lab())
+        app = self.app()
+        self.keys(app, "r", "d", "n")
+        self.assertEqual(len(repos.load_repos()), 1)
+        self.keys(app, "d", "y")
+        self.assertEqual((repos.load_repos(), app.mode), ([], "REPOS"))
 
 
 @unittest.skipUnless(os.environ.get("CZ_TEST_APT") and os.geteuid() == 0, "touches the real apt: set CZ_TEST_APT=1 in a throwaway system")

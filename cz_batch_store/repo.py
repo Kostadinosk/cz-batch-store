@@ -107,6 +107,16 @@ def sync_store_repo(
     return True, "Store repository synced."
 
 
+def add_repository(added: "repos.Repo", log: Optional[LogCallback] = None) -> tuple[bool, str]:
+    """Add and sync. A new repository apt cannot read is taken out again, or every later update fails."""
+    existed = added in repos.load_repos()
+    repos.add_repo(added)
+    ok, msg = sync_source(repos.source_file(added), log=log)
+    if not ok and not existed:
+        repos.remove_repo(added.name)
+    return ok, msg
+
+
 def sync_source(source_file: Path, log: Optional[LogCallback] = None) -> tuple[bool, str]:
     """`apt-get update` for one source file only."""
     prefix = privilege_prefix()

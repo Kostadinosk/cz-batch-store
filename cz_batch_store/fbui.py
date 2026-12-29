@@ -43,6 +43,7 @@ from .disk import estimate_batch_disk_check, format_bytes
 from .dpkg_state import annotate_package_states
 from .models import BatchAction, PackageState, ProgressUpdate, SourceMode, StorePackage, TransactionSummary
 from .profiles import export_installed_store_apps, plan_import_selections
+from .fbrepos import MODES as REPO_MODES, RepoScreens
 from .journal import reconcile_pending_journal
 from .registry import annotate_share_codes, load_cached_registry, resolve_share_codes, sync_registry, sync_share_codes
 from .repo import load_demo_packages, load_store_packages, sync_store_repo
@@ -364,7 +365,7 @@ def apply_shift(key: str, shift_held: bool) -> str:
     return _SHIFT_MAP.get(key, key)
 
 
-class FramebufferStoreApp:
+class FramebufferStoreApp(RepoScreens):
     """320x170 direct-framebuffer UI for cz-batch-store (v2.1.0)."""
 
     def __init__(
@@ -504,6 +505,8 @@ class FramebufferStoreApp:
     def render(self) -> Canvas320x170:
         c = self.canvas
         c.clear(COL_BG)
+        if self.mode in REPO_MODES:
+            return self.render_repos(c)
         disk = estimate_batch_disk_check(self.selections, self.packages_by_name, use_apt_simulate=False)
 
         # Header bar (y=0..15)
@@ -639,6 +642,7 @@ class FramebufferStoreApp:
                 "l or /:Search  f:Filter  g:Category",
                 "m:Mirror  u:AllUpg  a:AllNew  c:Clr",
                 "s:Sync  e:Exp  i:Imp  x:Run  q:Quit",
+                "r:Repositories (add, remove)",
             ]
             y = 24
             for ln in lines:
@@ -890,7 +894,9 @@ class FramebufferStoreApp:
                 self.auth_password = ""
                 if ok:
                     self.auth_error = ""
-                    if self.auth_next_action == "SYNC":
+                    if self.auth_next_action == "REPO":
+                        self._start_repo_worker()
+                    elif self.auth_next_action == "SYNC":
                         self._start_sync_worker()
                     else:
                         self._start_batch_worker()
@@ -898,6 +904,10 @@ class FramebufferStoreApp:
                     self.auth_error = "Incorrect password. Try again."
             elif len(key) == 1:
                 self.auth_password += apply_shift(key, self.shift_held)
+            return False
+
+        if self.mode in REPO_MODES:
+            self.handle_repo_key(key)
             return False
 
         if self.mode == "HELP":
@@ -1028,6 +1038,8 @@ class FramebufferStoreApp:
                 else:
                     self.selections.update(sels)
                     self.status_msg = f"Imported {len(sels)}" + (f", {len(missing)} missing" if missing else "")
+        elif key == "r":
+            self.open_repos()
         elif key == "s":
             if self.source_mode == SourceMode.APT and self._needs_sudo_auth():
                 self.auth_next_action = "SYNC"

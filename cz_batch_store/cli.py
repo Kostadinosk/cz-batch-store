@@ -21,7 +21,7 @@ from .profiles import export_installed_store_apps, plan_import_selections, repos
 from . import repos
 from .journal import clear_pending_journal, reconcile_pending_journal
 from .registry import annotate_share_codes, load_cached_registry, resolve_share_codes, sync_registry, sync_share_codes
-from .repo import load_demo_packages, load_store_packages, sync_source, sync_store_repo
+from .repo import load_demo_packages, add_repository, load_store_packages, sync_store_repo
 from .runner import execute_batch
 from .tui import launch_tui
 
@@ -106,12 +106,8 @@ def _manage_repos(args: argparse.Namespace) -> int:
             name, url = args.add_repo
             key = repos.read_key(args.key) if args.key else ""
             added = repos.Repo(name, url, args.suite, args.component, key, trusted=args.unsigned and not key)
-            existed = added in repos.load_repos()
-            repos.add_repo(added)
-            ok, message = sync_source(repos.source_file(added), log=print)
+            ok, message = add_repository(added, log=print)
             if not ok:
-                if not existed:
-                    repos.remove_repo(name)  # a source apt cannot read breaks every later update
                 print(f"ERROR: {name} could not be synced, so it was not added: {message}", file=sys.stderr)
                 return 1
             print(f"Added repository {name}.")

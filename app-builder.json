@@ -1,14 +1,14 @@
 {
   "app_name": "Batch Store",
   "package_name": "cz-batch-store",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "architecture": "arm64",
   "description": "Keyboard-first bulk Store installer, upgrader, and remover for M5Stack Cardputer Zero",
   "desktop_entry": "/usr/share/APPLaunch/applications/cz-batch-store.desktop",
   "icon": "packaging/cz-batch-store.png",
   "store": {
     "summary": "Install, upgrade and remove many Store apps at once, with a disk space guard",
-    "description": "Keyboard-driven bulk installer for the 320x170 screen, a terminal and the command line. Pick several apps and review the plan first: it counts dependencies, keeps 512 MB free and never removes anything you did not approve. Share codes, backup and restore of your app list, and recovery after an interrupted batch. Uses the official Store repository; you can add your own APT repositories from the command line, and save them with your app list. Installs need your sudo password.",
+    "description": "Keyboard-driven bulk installer for the 320x170 screen, a terminal and the command line. Pick several apps and review the plan first: it counts dependencies, keeps 512 MB free and never removes anything you did not approve. Share codes, backup and restore of your app list, and recovery after an interrupted batch. Uses the official Store repository; you can add your own APT repositories (key r), and save them with your app list. Installs need your sudo password.",
     "categories": [
       "System Tools"
     ],

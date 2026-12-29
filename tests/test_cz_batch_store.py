@@ -375,7 +375,7 @@ class TestOfficialStoreAlignmentV22(unittest.TestCase):
         self.assertTrue(manifest.is_file())
         data = json.loads(manifest.read_text(encoding="utf-8"))
         self.assertEqual(data["package_name"], "cz-batch-store")
-        self.assertEqual(data["version"], "2.3.0")
+        self.assertEqual(data["version"], "2.4.0")
         self.assertIn("store", data)
 
 

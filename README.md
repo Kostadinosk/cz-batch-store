@@ -1,4 +1,4 @@
-# Cardputer Zero Bulk Store Installer (`cz-batch-store` v2.3.0)
+# Cardputer Zero Bulk Store Installer (`cz-batch-store` v2.4.0)
 
 A lightweight, zero-external-dependency Python 3 bulk Store manager for the **M5Stack Cardputer Zero** (`arm64` Debian Linux) with both a **native 320×170 direct-framebuffer UI** (`Terminal=false`, compatible with stock APPLaunch and community launchers like `cardputerzero-launcher`) and an **ergonomic `curses` TUI + CLI** for SSH/terminal use.
 
@@ -13,9 +13,9 @@ A lightweight, zero-external-dependency Python 3 bulk Store manager for the **M5
 
 ## Installation on Cardputer Zero
 ```bash
-scp cz-batch-store_2.3.0_arm64.deb user@cardputerzero:~
+scp cz-batch-store_2.4.0_arm64.deb user@cardputerzero:~
 ssh user@cardputerzero
-sudo apt install ./cz-batch-store_2.3.0_arm64.deb
+sudo apt install ./cz-batch-store_2.4.0_arm64.deb
 ```
 
 ## Usage
@@ -69,7 +69,7 @@ The Cardputer Zero APT repository itself is still unsigned (`trusted=yes`), so t
 
 ## Your own repositories
 
-Over SSH or a terminal:
+In the app, press `r`. `a` adds one and `d` removes one. In the form, Enter goes to the next field and adds on the last one. For the key, give an https link or a file path on the Cardputer; leaving it empty asks you to accept an unsigned repository. These screens are in the 320x170 app; in a terminal use the commands:
 
 ```bash
 cz-batch-store --add-repo mylab https://apt.example.org/cz --key mylab.asc   # or --unsigned
