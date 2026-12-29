@@ -1,20 +1,54 @@
-# Cardputer Zero Bulk Store Installer (`cz-batch-store` v2.4.0)
+<div align="center">
 
-A lightweight, zero-external-dependency Python 3 bulk Store manager for the **M5Stack Cardputer Zero** (`arm64` Debian Linux) with both a **native 320×170 direct-framebuffer UI** (`Terminal=false`, compatible with stock APPLaunch and community launchers like `cardputerzero-launcher`) and an **ergonomic `curses` TUI + CLI** for SSH/terminal use.
+<img src="packaging/store-icon.png" width="96" alt="CZ Batch Store icon">
 
-## What's Included in v2.2.1
-- **Native 320×170 Framebuffer + `evdev` Frontend (`--ui fb`)**: Draws directly to `/dev/fb_lcd` (RGB565 / BGRA32) with an embedded 5×7 bitmap font—launches directly from APPLaunch and `cardputerzero-launcher` with `Terminal=false`.
-- **Dual-Mirror Support (`--source`)**: Switch seamlessly between the official Aliyun OSS APT repo (`apt`), global cardputer.cc JSON registry (`registry-global`), and China OSS JSON registry (`registry-cn`) with categories and SHA256 verification before install.
-- **Exact `apt-get --simulate` Disk Guard + Auto-Clean**: Probes APT's simulated disk delta (including transitive Debian dependencies and archive cache overhead) to enforce the **512 MB** MicroSD free-space floor, then runs `apt-get clean` after installs to reclaim space.
-- **Structured Progress Bar & Safe Cancellation**: Parses `APT::Status-Fd` (`dlstatus` / `pmstatus`) for live percentages and `Esc`/`Ctrl+C` cancels downloads at once but never interrupts dpkg; half-configured packages are repaired before the next batch.
-- **Fast Batch + Fault-Tolerant Fallback**: Removes first, then upgrades, then installs in grouped `apt-get` calls; if a batch fails, repairs dpkg state and retries packages one-by-one.
-- **Post-Flash Backup & Restore (`--export` / `--import`)**: Save and restore your installed Store app list in one command (or with `e`/`i` inside the UI).
-- **46-Key Matrix Ergonomics**: Unshifted lowercase shortcuts (`j`/`k`/`n`/`p`, `u`, `a`, `g`, `m`, `l`, `e`, `i`, `q`) so you rarely need `Fn` or `Shift`, with short `Esc` closing popups instead of exiting the app.
+# CZ Batch Store
 
-## Installation on Cardputer Zero
+**Install, upgrade and remove many Cardputer Zero Store apps at once, with a disk space guard.**
+
+[![Downloads](https://img.shields.io/github/downloads/Kostadinosk/cz-batch-store/total?logo=github)](https://github.com/Kostadinosk/cz-batch-store/releases)
+[![Release](https://img.shields.io/github/v/release/Kostadinosk/cz-batch-store)](https://github.com/Kostadinosk/cz-batch-store/releases/latest)
+[![Stars](https://img.shields.io/github/stars/Kostadinosk/cz-batch-store?style=flat&logo=github)](https://github.com/Kostadinosk/cz-batch-store/stargazers)
+[![Forks](https://img.shields.io/github/forks/Kostadinosk/cz-batch-store?style=flat)](https://github.com/Kostadinosk/cz-batch-store/forks)
+[![Issues](https://img.shields.io/github/issues/Kostadinosk/cz-batch-store)](https://github.com/Kostadinosk/cz-batch-store/issues)
+[![Last commit](https://img.shields.io/github/last-commit/Kostadinosk/cz-batch-store)](https://github.com/Kostadinosk/cz-batch-store/commits/main)
+
+![Version](https://img.shields.io/badge/version-2.4.0-brightgreen)
+![Licence](https://img.shields.io/badge/licence-GPL--3.0--or--later-blue)
+![Platform](https://img.shields.io/badge/Cardputer%20Zero-arm64-teal)
+![Python](https://img.shields.io/badge/python-3.9%2B-yellow?logo=python&logoColor=white)
+
+</div>
+
+> [!NOTE]
+> Tested in a Linux container, not yet on a real Cardputer Zero. Submitted to the Cardputer Store and [awaiting review](https://github.com/CardputerZero/packages/pull/2101).
+
+## Contents
+
+[Features](#features) · [Install](#install) · [Usage](#usage) · [Keys](#keys) · [Your own repositories](#your-own-repositories) · [Setup file](#setup-file) · [Development](#development)
+
+## Features
+
+| | |
+|---|---|
+| **Two interfaces** | A 320x170 screen for the launcher, and a terminal UI and command line for SSH |
+| **Review first** | `apt-get --simulate` shows dependencies and disk use before anything changes |
+| **Disk guard** | Keeps 512 MB free and cleans the package cache after installs |
+| **No surprises** | Removes nothing you did not pick or approve |
+| **Recovers** | An interrupted batch is remembered until you finish or discard it |
+| **Sources** | The official APT repository, or the global and China registries with SHA-256 checks |
+| **Share codes** | Queue several apps by their Store codes |
+| **Backup** | Save your apps and added repositories to one file, and restore after reflashing |
+| **No dependencies** | Python standard library only |
+
+The official APT repository is unsigned (`trusted=yes`), so that source relies on HTTPS alone.
+
+## Install
+
+On the Cardputer Zero:
+
 ```bash
-scp cz-batch-store_2.4.0_arm64.deb user@cardputerzero:~
-ssh user@cardputerzero
+wget https://raw.githubusercontent.com/Kostadinosk/cz-batch-store/main/dist/cz-batch-store_2.4.0_arm64.deb
 sudo apt install ./cz-batch-store_2.4.0_arm64.deb
 ```
 
@@ -34,17 +68,7 @@ cz-batch-store --export ~/my-cz-apps.txt    # Backup installed Store apps
 cz-batch-store --import ~/my-cz-apps.txt    # Restore Store apps after reflashing
 ```
 
-## Fixed in 2.2.1
-- The registry sources load the live catalog again, and only approved apps.
-- A normal (non-root) user can install; progress and the no-prompt settings now survive `sudo`.
-- The 512 MB guard counts dependencies, and apps without a published size.
-- Nothing is removed that you did not pick or approve on the confirm screen.
-- A failed sync is reported as a failure. Registry downloads need HTTPS and a matching SHA256.
-- An interrupted batch is remembered until you finish or discard it.
-
-The Cardputer Zero APT repository itself is still unsigned (`trusted=yes`), so the `apt` source relies on HTTPS alone.
-
-## Ergonomic Keyboard Controls
+## Keys
 | Key | Action |
 | --- | --- |
 | `j`/`k`, `n`/`p`, or `Up`/`Down` | Move cursor |
@@ -55,17 +79,13 @@ The Cardputer Zero APT repository itself is still unsigned (`trusted=yes`), so t
 | `g` | Cycle category filter |
 | `m` | Switch mirror (`APT` → `REG-GLB` → `REG-CN`) |
 | `u` / `a` / `c` | Mark all upgrades / Mark all visible available / Clear marks |
-| `e` / `i` | Export / Import `~/.config/cz-batch-store/installed-apps.txt` |
+| `e` / `i` | Export / Import `~/.config/cz-batch-store/setup.json` |
 | `s` | Sync active mirror |
 | `x` | Review (`apt-get --simulate` disk check) & execute batch |
+| `r` | Your repositories: add or remove |
+| `5` | Enter share codes (`4` back, `6` install, `7` upgrade, `8` remove) |
 | `h` or `?` | Show key help |
 | `q` | Quit (`Esc` closes popups/cancels active batch) |
-
-## Official Store Alignment (v2.2.1)
-- **Crash-Safe 3-Stage Transaction Journal**: Writes `~/.local/state/cz-batch-store/pending.json` before privileged execution and reconciles interrupted batches automatically on next launch.
-- **Approved Review-Status Guard**: Filters `registry.json` entries to `review_status == "approved"` by default (override with `--allow-unapproved`).
-- **Batch Share Codes & Store Number Keys**: Press `5` (or run `--share-codes CODE1 CODE2`) to batch-queue CardputerZero Hub share codes; `4` Back, `6` Install, `7` Upgrade, `8` Remove.
-- **AppBuilder Manifest**: Includes `app-builder.json` ready for `czdev publish`.
 
 ## Your own repositories
 
@@ -93,6 +113,21 @@ cz-batch-store --import setup.json --add-repos   # adds them, then installs the 
 ```
 
 The `i` key queues the apps from the same file; it never adds repositories.
+
+## Development
+
+```bash
+python3 -B -m unittest discover -s tests    # CZ_TEST_APT=1 adds the tests that use real apt
+bash packaging/build_deb.sh
+```
+
+## Related projects
+
+| Project | What it does | Runs on |
+|---|---|---|
+| **CZ Batch Store** (this one) | Install, upgrade and remove many Store apps at once | Cardputer Zero |
+| [CZ Deck](https://github.com/Kostadinosk/cz-deck) | Manage your Cardputer from your phone | Android |
+| [CZ Deck Link](https://github.com/Kostadinosk/cz-deck-link) | Gets the Cardputer ready for CZ Deck | Cardputer Zero |
 
 ## Licence
 
