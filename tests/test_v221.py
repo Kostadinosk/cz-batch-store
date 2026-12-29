@@ -386,14 +386,36 @@ class CommandLine(Sandbox):
 
 
 class Packaging(Sandbox):
-    def test_l3_package_version_and_sudo_dependency(self):
-        self.assertEqual(__version__, "2.2.1")
-        self.assertEqual(json.loads((ROOT / "app-builder.json").read_text())["version"], __version__)
+    def build(self):
         subprocess.run(["bash", str(ROOT / "packaging" / "build_deb.sh"), str(self.tmp)], check=True, capture_output=True)
-        deb = self.tmp / f"cz-batch-store_{__version__}_arm64.deb"
-        fields = subprocess.run(["dpkg-deb", "-f", str(deb), "Version", "Depends"], capture_output=True, text=True).stdout
-        self.assertIn("Version: 2.2.1", fields)
+        return self.tmp / f"cz-batch-store_{__version__}_arm64.deb"
+
+    def test_l3_package_version_and_sudo_dependency(self):
+        self.assertEqual(json.loads((ROOT / "app-builder.json").read_text())["version"], __version__)
+        fields = subprocess.run(["dpkg-deb", "-f", str(self.build()), "Version", "Depends"], capture_output=True, text=True).stdout
+        self.assertIn(f"Version: {__version__}", fields)
         self.assertIn("sudo", fields)
+
+    def test_store_only_allows_these_install_locations(self):
+        listing = subprocess.run(["dpkg-deb", "--fsys-tarfile", str(self.build())], capture_output=True, check=True).stdout
+        import tarfile
+        with tarfile.open(fileobj=io.BytesIO(listing)) as tar:
+            files = [m.name.removeprefix("./") for m in tar.getmembers() if not m.isdir()]
+        allowed = ("usr/bin/cz-batch-store", "usr/lib/cz-batch-store/", "usr/share/APPLaunch/", "usr/share/doc/")
+        self.assertEqual([f for f in files if not f.startswith(allowed)], [])
+
+    def test_store_listing_is_complete(self):
+        import struct
+        store = json.loads((ROOT / "app-builder.json").read_text())["store"]
+        for key in ("summary", "categories", "license", "author", "share_code", "permissions"):
+            self.assertTrue(store.get(key), key)
+        self.assertLessEqual(len(store["summary"]), 80)
+        self.assertRegex(store["share_code"], r"^[A-Z0-9]{4}$")
+        size = lambda rel: struct.unpack(">II", (ROOT / rel).read_bytes()[16:24])
+        self.assertEqual(size(store["icon"]), (256, 256))
+        self.assertTrue(store["screenshots"])
+        for shot in store["screenshots"]:
+            self.assertEqual(size(shot), (320, 170), shot)
 
 
 if __name__ == "__main__":

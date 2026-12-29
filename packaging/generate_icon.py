@@ -7,7 +7,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 
-def generate_icon(output_path: Path) -> None:
+def generate_icon(output_path: Path, pixels: int = 64) -> None:
     size = 64
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -32,9 +32,11 @@ def generate_icon(output_path: Path) -> None:
     draw.rounded_rectangle([40, 49, 56, 53], radius=1, fill=(45, 212, 191, 255))
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    if pixels != size:  # redraw at scale so edges stay sharp
+        img = img.resize((pixels, pixels), Image.NEAREST)
     img.save(output_path, format="PNG")
 
 
 if __name__ == "__main__":
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("packaging/cz-batch-store.png")
-    generate_icon(out)
+    generate_icon(out, int(sys.argv[2]) if len(sys.argv) > 2 else 64)

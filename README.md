@@ -1,4 +1,4 @@
-# Cardputer Zero Bulk Store Installer (`cz-batch-store` v2.2.1)
+# Cardputer Zero Bulk Store Installer (`cz-batch-store` v2.2.2)
 
 A lightweight, zero-external-dependency Python 3 bulk Store manager for the **M5Stack Cardputer Zero** (`arm64` Debian Linux) with both a **native 320×170 direct-framebuffer UI** (`Terminal=false`, compatible with stock APPLaunch and community launchers like `cardputerzero-launcher`) and an **ergonomic `curses` TUI + CLI** for SSH/terminal use.
 
@@ -13,9 +13,9 @@ A lightweight, zero-external-dependency Python 3 bulk Store manager for the **M5
 
 ## Installation on Cardputer Zero
 ```bash
-scp cz-batch-store_2.2.1_arm64.deb user@cardputerzero:~
+scp cz-batch-store_2.2.2_arm64.deb user@cardputerzero:~
 ssh user@cardputerzero
-sudo apt install ./cz-batch-store_2.2.1_arm64.deb
+sudo apt install ./cz-batch-store_2.2.2_arm64.deb
 ```
 
 ## Usage

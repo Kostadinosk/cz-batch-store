@@ -19,7 +19,6 @@ mkdir -p \
   "${STAGE_DIR}/usr/lib/${PKG_NAME}" \
   "${STAGE_DIR}/usr/share/APPLaunch/applications" \
   "${STAGE_DIR}/usr/share/APPLaunch/icons" \
-  "${STAGE_DIR}/usr/share/applications" \
   "${STAGE_DIR}/usr/share/doc/${PKG_NAME}"
 
 # Copy Python package (excluding caches)
@@ -59,19 +58,6 @@ Categories=System;PackageManager;
 EOF
 chmod 0644 "${STAGE_DIR}/usr/share/APPLaunch/applications/${PKG_NAME}.desktop"
 
-# Standard XDG .desktop entry (launches curses TUI in terminal)
-cat > "${STAGE_DIR}/usr/share/applications/${PKG_NAME}.desktop" << 'EOF'
-[Desktop Entry]
-Type=Application
-Name=Batch Store
-Comment=Bulk Store Installer for Cardputer Zero
-Exec=/usr/bin/cz-batch-store --ui tui
-Icon=/usr/share/APPLaunch/icons/cz-batch-store.png
-Terminal=true
-Categories=System;PackageManager;
-EOF
-chmod 0644 "${STAGE_DIR}/usr/share/applications/${PKG_NAME}.desktop"
-
 # Docs
 cp "${PROJECT_DIR}/README.md" "${STAGE_DIR}/usr/share/doc/${PKG_NAME}/README.md"
 chmod 0644 "${STAGE_DIR}/usr/share/doc/${PKG_NAME}/README.md"
@@ -86,7 +72,7 @@ Version: ${VERSION}
 Section: admin
 Priority: optional
 Architecture: ${ARCH}
-Maintainer: Cardputer Zero Community <dev@cardputerzero.org>
+Maintainer: Kostadinosk <Kostadinosk@users.noreply.github.com>
 Installed-Size: ${INSTALLED_SIZE}
 Depends: python3 (>= 3.9), apt, dpkg, sudo
 Description: Cardputer Zero Bulk Store Installer
