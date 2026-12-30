@@ -11,8 +11,8 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v2.4.0 >/dev/null 2>&1; then
-            gh release upload v2.4.0 dist/cz-batch-store_2.4.0_arm64.deb --clobber
+          if gh release view v1.0 >/dev/null 2>&1; then
+            gh release upload v1.0 dist/cz-batch-store_1.0_arm64.deb --clobber
           else
-            gh release create v2.4.0 dist/cz-batch-store_2.4.0_arm64.deb --target "$GITHUB_SHA" --title "CZ Batch Store 2.4.0" --notes "Install, upgrade and remove many Store apps at once. Not yet tested on a real Cardputer."
+            gh release create v1.0 dist/cz-batch-store_1.0_arm64.deb --target "$GITHUB_SHA" --title "CZ Batch Store 1.0" --notes "Install, upgrade and remove many Store apps at once. Not yet tested on a real Cardputer."
           fi

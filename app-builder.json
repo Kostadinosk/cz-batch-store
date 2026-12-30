@@ -1,7 +1,7 @@
 {
   "app_name": "Batch Store",
   "package_name": "cz-batch-store",
-  "version": "2.4.0",
+  "version": "1.0",
   "architecture": "arm64",
   "description": "Keyboard-first bulk Store installer, upgrader, and remover for M5Stack Cardputer Zero",
   "desktop_entry": "/usr/share/APPLaunch/applications/cz-batch-store.desktop",

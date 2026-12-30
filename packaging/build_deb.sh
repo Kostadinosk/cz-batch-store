@@ -18,7 +18,7 @@ mkdir -p \
   "${STAGE_DIR}/usr/bin" \
   "${STAGE_DIR}/usr/lib/${PKG_NAME}" \
   "${STAGE_DIR}/usr/share/APPLaunch/applications" \
-  "${STAGE_DIR}/usr/share/APPLaunch/icons" \
+  "${STAGE_DIR}/usr/share/APPLaunch/share/images" \
   "${STAGE_DIR}/usr/share/doc/${PKG_NAME}"
 
 # Copy Python package (excluding caches)
@@ -42,8 +42,8 @@ ICON_SRC="${SCRIPT_DIR}/${PKG_NAME}.png"
 if [[ ! -f "${ICON_SRC}" ]]; then
   python3 "${SCRIPT_DIR}/generate_icon.py" "${ICON_SRC}"
 fi
-cp "${ICON_SRC}" "${STAGE_DIR}/usr/share/APPLaunch/icons/${PKG_NAME}.png"
-chmod 0644 "${STAGE_DIR}/usr/share/APPLaunch/icons/${PKG_NAME}.png"
+cp "${ICON_SRC}" "${STAGE_DIR}/usr/share/APPLaunch/share/images/${PKG_NAME}.png"
+chmod 0644 "${STAGE_DIR}/usr/share/APPLaunch/share/images/${PKG_NAME}.png"
 
 # APPLaunch .desktop entry (Terminal=false -> native 320x170 framebuffer UI; works in APPLaunch & cardputerzero-launcher)
 cat > "${STAGE_DIR}/usr/share/APPLaunch/applications/${PKG_NAME}.desktop" << 'EOF'
@@ -52,7 +52,7 @@ Type=Application
 Name=Batch Store
 Comment=Bulk Store Installer for Cardputer Zero
 Exec=/usr/bin/cz-batch-store --ui fb
-Icon=icons/cz-batch-store.png
+Icon=share/images/cz-batch-store.png
 Terminal=false
 Categories=System;PackageManager;
 EOF

@@ -13,7 +13,7 @@
 [![Issues](https://img.shields.io/github/issues/Kostadinosk/cz-batch-store)](https://github.com/Kostadinosk/cz-batch-store/issues)
 [![Last commit](https://img.shields.io/github/last-commit/Kostadinosk/cz-batch-store)](https://github.com/Kostadinosk/cz-batch-store/commits/main)
 
-![Version](https://img.shields.io/badge/version-2.4.0-brightgreen)
+![Version](https://img.shields.io/badge/version-1.0-brightgreen)
 ![Licence](https://img.shields.io/badge/licence-GPL--3.0--or--later-blue)
 ![Platform](https://img.shields.io/badge/Cardputer%20Zero-arm64-teal)
 ![Python](https://img.shields.io/badge/python-3.9%2B-yellow?logo=python&logoColor=white)
@@ -48,8 +48,8 @@ The official APT repository is unsigned (`trusted=yes`), so that source relies o
 On the Cardputer Zero:
 
 ```bash
-wget https://raw.githubusercontent.com/Kostadinosk/cz-batch-store/main/dist/cz-batch-store_2.4.0_arm64.deb
-sudo apt install ./cz-batch-store_2.4.0_arm64.deb
+wget https://raw.githubusercontent.com/Kostadinosk/cz-batch-store/main/dist/cz-batch-store_1.0_arm64.deb
+sudo apt install ./cz-batch-store_1.0_arm64.deb
 ```
 
 ## Usage
