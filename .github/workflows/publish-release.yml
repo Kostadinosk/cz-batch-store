@@ -1,0 +1,18 @@
+# Publishes the release. It runs only when you press "Run workflow" on the Actions tab.
+name: Publish release
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v2.4.0 >/dev/null 2>&1; then
+            gh release upload v2.4.0 dist/cz-batch-store_2.4.0_arm64.deb --clobber
+          else
+            gh release create v2.4.0 dist/cz-batch-store_2.4.0_arm64.deb --target "$GITHUB_SHA" --title "CZ Batch Store 2.4.0" --notes "Install, upgrade and remove many Store apps at once. Not yet tested on a real Cardputer."
+          fi
