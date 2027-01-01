@@ -28,6 +28,7 @@ from .models import (
 )
 from .dpkg_state import get_half_configured
 from .journal import batch_lock, finish_pending_journal, write_pending_journal
+from .launcher import LauncherGuard
 from .registry import download_package_deb
 
 LogCallback = Callable[[str], None]
@@ -286,7 +287,7 @@ def execute_batch(
                 log(f"E: {msg}")
             summary.outcomes = [PackageOpOutcome(n, a, False, msg) for n, a in sorted(selections.items())]
             return summary
-        with SudoKeepAlive():
+        with SudoKeepAlive(), LauncherGuard():
             return _execute_batch(
                 selections, packages_by_name, source_mode, dry_run, auto_clean, log, progress,
                 cancel_event, journal_path, cmd_runner, allowed_removals,
