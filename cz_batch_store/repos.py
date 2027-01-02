@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Konstantinos Kourtis
+# Copyright (C) 2027 Konstantinos Kourtis
 """Extra APT repositories the user adds beside the official Store.
 
 Anything a repository offers installs as root, so each one needs a signing key (or an

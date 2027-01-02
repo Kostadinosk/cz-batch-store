@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Konstantinos Kourtis
+# Copyright (C) 2027 Konstantinos Kourtis
 """Disk space inspection, apt-get --simulate dependency accounting, and <512 MB guard."""
 
 from __future__ import annotations

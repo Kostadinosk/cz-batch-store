@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Konstantinos Kourtis
+# Copyright (C) 2027 Konstantinos Kourtis
 """Cardputer Zero Bulk Store Installer (cz-batch-store)."""
 
 __version__ = "1.0"

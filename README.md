@@ -131,4 +131,4 @@ bash packaging/build_deb.sh
 
 ## Licence
 
-Copyright (C) 2026 Konstantinos Kourtis. GPL-3.0-or-later; see [LICENSE](LICENSE).
+Copyright (C) 2027 Konstantinos Kourtis. GPL-3.0-or-later; see [LICENSE](LICENSE).

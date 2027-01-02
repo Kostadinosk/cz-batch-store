@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Konstantinos Kourtis
+# Copyright (C) 2027 Konstantinos Kourtis
 """Keep the launcher from being restarted while a batch runs.
 
 We are a child of APPLaunch, and many Store apps restart it when they are installed. That

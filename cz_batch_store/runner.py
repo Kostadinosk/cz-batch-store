@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Konstantinos Kourtis
+# Copyright (C) 2027 Konstantinos Kourtis
 """Batch APT & Registry transaction runner with APT lock check, progress, cancel, auto-clean, and fallback."""
 
 from __future__ import annotations

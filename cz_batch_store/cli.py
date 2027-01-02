@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Konstantinos Kourtis
+# Copyright (C) 2027 Konstantinos Kourtis
 """Command-line interface and smart UI router (TUI / Framebuffer) for cz-batch-store."""
 
 from __future__ import annotations

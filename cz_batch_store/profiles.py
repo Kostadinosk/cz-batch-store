@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Konstantinos Kourtis
+# Copyright (C) 2027 Konstantinos Kourtis
 """Export and import installed Cardputer Zero Store app profiles for post-flash restores."""
 
 from __future__ import annotations

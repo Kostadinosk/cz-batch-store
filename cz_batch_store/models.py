@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Konstantinos Kourtis
+# Copyright (C) 2027 Konstantinos Kourtis
 """Data models for Cardputer Zero Store packages, disk checks, progress, and transactions."""
 
 from __future__ import annotations
